@@ -180,10 +180,12 @@ nonisolated enum MarkdownTableText {
         return t
     }
 
-    /// Replaces inline Markdown links `[label](destination)` with `label` in a single bounded pass. When `onlyWithCode`
-    /// is true, only links whose label contains a code span are unwrapped so `AttributedString(markdown:)` keeps `.code`
-    /// presentation intent inside links (`CodeCopyMarkdown`, `PathMarkdown`, bold/mixed code links, and balanced
-    /// parentheses or titles in destinations). Images (`![...]`) and bracket text inside code spans stay intact.
+    /// Replaces inline Markdown links `[label](destination)` with `label` in a single budget-bounded O(n) pass.
+    /// When `onlyWithCode` is true, only links whose label contains a code span are unwrapped (preserving `![...]`
+    /// images) so `AttributedString(markdown:)` keeps `.code` presentation intent inside links (`CodeCopyMarkdown`,
+    /// `PathMarkdown`, bold/mixed code links, titles, and balanced parentheses in destinations). When `onlyWithCode`
+    /// is false (`plain`), inline images such as `![x^2](persona-math:…)` also unwrap to their alt text so destination
+    /// URLs are never counted toward column width. Bracket text inside code spans stays intact.
     static func unwrapLinks(_ text: String, onlyWithCode: Bool) -> String {
         guard text.contains("]("), !onlyWithCode || text.contains("`") else { return text }
         let u = Array(text.utf16)
@@ -194,38 +196,45 @@ nonisolated enum MarkdownTableText {
         let lessThan: UInt16 = 0x3C, greaterThan: UInt16 = 0x3E
         let space: UInt16 = 0x20, tab: UInt16 = 0x09, quote: UInt16 = 0x22, apostrophe: UInt16 = 0x27
 
-        func codeSpanEnd(from start: Int) -> Int? {
+        var scanBudget = max(n * 4, 64)
+
+        func codeSpanEnd(from start: Int) -> (end: Int?, ticksEnd: Int) {
             var ticks = 0
             while start + ticks < n, u[start + ticks] == backtick { ticks += 1 }
-            var j = start + ticks
-            while j < n {
+            let ticksEnd = start + ticks
+            var j = ticksEnd
+            while j < n, scanBudget > 0 {
+                scanBudget -= 1
                 if u[j] == backtick {
                     var run = 0
                     while j + run < n, u[j + run] == backtick { run += 1 }
-                    if run == ticks { return j + run }
+                    if run == ticks { return (j + run, ticksEnd) }
+                    scanBudget = max(0, scanBudget - max(0, run - 1))
                     j += run
                 } else {
                     j += 1
                 }
             }
-            return nil
+            return (nil, ticksEnd)
         }
 
         func destinationEnd(from start: Int) -> Int? {
             var k = start
-            while k < n, u[k] == space || u[k] == tab { k += 1 }
-            guard k < n else { return nil }
+            while k < n, scanBudget > 0, u[k] == space || u[k] == tab { scanBudget -= 1; k += 1 }
+            guard k < n, scanBudget > 0 else { return nil }
             if u[k] == lessThan {
                 k += 1
-                while k < n, u[k] != greaterThan {
+                while k < n, scanBudget > 0, u[k] != greaterThan {
+                    scanBudget -= 1
                     if u[k] == lessThan { return nil }
                     k += (u[k] == backslash && k + 1 < n) ? 2 : 1
                 }
-                guard k < n else { return nil }
+                guard k < n, u[k] == greaterThan else { return nil }
                 k += 1
             } else {
                 var depth = 0
-                while k < n, u[k] != space, u[k] != tab {
+                while k < n, scanBudget > 0, u[k] != space, u[k] != tab {
+                    scanBudget -= 1
                     if u[k] == backslash, k + 1 < n { k += 2; continue }
                     if u[k] == closeParen, depth == 0 { break }
                     if u[k] == openParen { depth += 1 }
@@ -235,61 +244,89 @@ nonisolated enum MarkdownTableText {
                 guard depth == 0 else { return nil }
             }
             let destEnd = k
-            while k < n, u[k] == space || u[k] == tab { k += 1 }
-            if k < n, k > destEnd, u[k] == quote || u[k] == apostrophe || u[k] == openParen {
+            while k < n, scanBudget > 0, u[k] == space || u[k] == tab { scanBudget -= 1; k += 1 }
+            if k < n, k > destEnd, scanBudget > 0, u[k] == quote || u[k] == apostrophe || u[k] == openParen {
                 let endTitle: UInt16 = u[k] == openParen ? closeParen : u[k]
                 k += 1
-                while k < n, u[k] != endTitle {
+                while k < n, scanBudget > 0, u[k] != endTitle {
+                    scanBudget -= 1
                     k += (u[k] == backslash && k + 1 < n) ? 2 : 1
                 }
-                guard k < n else { return nil }
+                guard k < n, u[k] == endTitle else { return nil }
                 k += 1
-                while k < n, u[k] == space || u[k] == tab { k += 1 }
+                while k < n, scanBudget > 0, u[k] == space || u[k] == tab { scanBudget -= 1; k += 1 }
             }
             return k < n && u[k] == closeParen ? k + 1 : nil
+        }
+
+        func matchBracketed(from bracketIndex: Int) -> (labelEnd: Int, afterDest: Int, hasCode: Bool)? {
+            var j = bracketIndex + 1
+            var depth = 0
+            var hasCode = false
+            var matched = false
+            while j < n, scanBudget > 0 {
+                scanBudget -= 1
+                if u[j] == backslash, j + 1 < n { j += 2; continue }
+                if u[j] == backtick {
+                    let span = codeSpanEnd(from: j)
+                    if let end = span.end {
+                        hasCode = true
+                        j = end
+                    } else {
+                        j = span.ticksEnd
+                    }
+                    continue
+                }
+                if u[j] == openBracket { depth += 1; j += 1; continue }
+                if u[j] == closeBracket {
+                    if depth == 0 { matched = true; break }
+                    depth -= 1; j += 1; continue
+                }
+                j += 1
+            }
+            guard matched, j + 1 < n, u[j + 1] == openParen,
+                  let after = destinationEnd(from: j + 2) else { return nil }
+            return (j, after, hasCode)
         }
 
         var out: [UInt16] = []
         out.reserveCapacity(n)
         var changed = false
-        var scanBudget = max(n * 2, 64)
         var i = 0
         while i < n {
+            if scanBudget <= 0 {
+                out.append(contentsOf: u[i..<n])
+                break
+            }
             if u[i] == backslash, i + 1 < n {
                 out.append(u[i]); out.append(u[i + 1]); i += 2; continue
             }
-            if u[i] == backtick, let end = codeSpanEnd(from: i) {
-                out.append(contentsOf: u[i..<end]); i = end; continue
+            if u[i] == backtick {
+                let span = codeSpanEnd(from: i)
+                let next = span.end ?? span.ticksEnd
+                out.append(contentsOf: u[i..<next])
+                i = next
+                continue
             }
             if u[i] == bang, i + 1 < n, u[i + 1] == openBracket {
-                out.append(u[i]); out.append(u[i + 1]); i += 2; continue
-            }
-            if u[i] == openBracket, scanBudget > 0 {
-                var j = i + 1
-                var depth = 0
-                var hasCode = false
-                var matched = false
-                while j < n, scanBudget > 0 {
-                    scanBudget -= 1
-                    if u[j] == backslash, j + 1 < n { j += 2; continue }
-                    if u[j] == backtick, let end = codeSpanEnd(from: j) {
-                        hasCode = true; j = end; continue
-                    }
-                    if u[j] == openBracket { depth += 1; j += 1; continue }
-                    if u[j] == closeBracket {
-                        if depth == 0 { matched = true; break }
-                        depth -= 1; j += 1; continue
-                    }
-                    j += 1
+                if onlyWithCode {
+                    out.append(u[i]); out.append(u[i + 1]); i += 2; continue
                 }
-                if matched, j + 1 < n, u[j + 1] == openParen,
-                   let after = destinationEnd(from: j + 2),
-                   !onlyWithCode || hasCode {
-                    out.append(contentsOf: u[(i + 1)..<j])
+                if let match = matchBracketed(from: i + 1) {
+                    out.append(contentsOf: u[(i + 2)..<match.labelEnd])
                     changed = true
-                    i = after
+                    i = match.afterDest
                     continue
                 }
+                out.append(u[i])
+                i += 1
+                continue
+            }
+            if u[i] == openBracket, let match = matchBracketed(from: i), !onlyWithCode || match.hasCode {
+                out.append(contentsOf: u[(i + 1)..<match.labelEnd])
+                changed = true
+                i = match.afterDest
+                continue
             }
             out.append(u[i])
             i += 1

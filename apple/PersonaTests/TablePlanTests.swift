@@ -164,29 +164,55 @@ struct TablePlanTests {
     @Test func longCodePathLinksAndComplexLinkDestinationsMeasureAsCode() {
         let longPath = "drafts/pr-example-44948-followup-format-check.md"
         let twoPaths = "`drafts/pr-alpha.md` / `drafts/pr-beta-validation-and-exempt.md`"
-        for cell in [
-            "`\(longPath)`",
-            twoPaths,
-            "[**`\(longPath)`**](https://example.com/a_(b)_c)",
-            "[see `\(longPath)`](https://example.com/a_(b)_c \"draft\")",
-            "[```a``b```](https://example.com/triple)",
-        ] {
-            let plainCell = MarkdownTableText.unwrapLinks(cell, onlyWithCode: true)
-            let table = "| 草稿路径 | 备注 |\n| --- | --- |\n| \(cell) | 已核对 |"
-            let expected = "| 草稿路径 | 备注 |\n| --- | --- |\n| \(plainCell) | 已核对 |"
+        let cases: [(cell: String, unwrapped: String)] = [
+            ("`\(longPath)`", "`\(longPath)`"),
+            (twoPaths, twoPaths),
+            ("[**`\(longPath)`**](https://example.com/a_(b)_c)", "**`\(longPath)`**"),
+            ("[see `\(longPath)`](https://example.com/a_(b)_c \"draft\")", "see `\(longPath)`"),
+            ("[```a``b```](https://example.com/triple)", "```a``b```"),
+        ]
+        for item in cases {
+            #expect(MarkdownTableText.unwrapLinks(item.cell, onlyWithCode: true) == item.unwrapped, "\(item.cell)")
+            let table = "| 草稿路径 | 备注 |\n| --- | --- |\n| \(item.cell) | 已核对 |"
+            let expected = "| 草稿路径 | 备注 |\n| --- | --- |\n| \(item.unwrapped) | 已核对 |"
             let chat = CodeCopyMarkdown.linked(table)
             let measuredChat = MarkdownTableText.measure(MarkdownContent(chat).renderMarkdown(), fontSize: 15)
             let measuredRaw = MarkdownTableText.measure(table, fontSize: 15)
             let measuredPlain = MarkdownTableText.measure(expected, fontSize: 15)
-            #expect(measuredChat.natural == measuredPlain.natural && measuredChat.minimum == measuredPlain.minimum, "\(cell)")
-            #expect(measuredRaw.natural == measuredPlain.natural && measuredRaw.minimum == measuredPlain.minimum, "\(cell)")
+            #expect(measuredChat.natural == measuredPlain.natural && measuredChat.minimum == measuredPlain.minimum, "\(item.cell)")
+            #expect(measuredRaw.natural == measuredPlain.natural && measuredRaw.minimum == measuredPlain.minimum, "\(item.cell)")
         }
+        // Verify bold and mixed code links measure strictly wider in monospaced code face than in proportional body text.
+        let boldLink = MarkdownTableText.measure("| t |\n| --- |\n| [**`\(longPath)`**](https://example.com/a_(b)_c) |", fontSize: 15)
+        let boldProse = MarkdownTableText.measure("| t |\n| --- |\n| **\(longPath)** |", fontSize: 15)
+        #expect(boldLink.natural[0] > boldProse.natural[0])
+        let mixedLink = MarkdownTableText.measure("| t |\n| --- |\n| [see `\(longPath)`](https://example.com/a_(b)_c \"draft\") |", fontSize: 15)
+        let mixedProse = MarkdownTableText.measure("| t |\n| --- |\n| see \(longPath) |", fontSize: 15)
+        #expect(mixedLink.natural[0] > mixedProse.natural[0])
 
-        // Literal link syntax inside a code span and inline images are never unwrapped.
+        // Literal link syntax inside a code span and inline images are never unwrapped in code-link mode.
         #expect(MarkdownTableText.unwrapLinks("`[a](b)`", onlyWithCode: true) == "`[a](b)`")
         #expect(MarkdownTableText.unwrapLinks("![`x`](persona-math:x)", onlyWithCode: true) == "![`x`](persona-math:x)")
-        // Plain-text extraction handles balanced parentheses in link destinations.
+        // Plain-text extraction handles balanced parentheses in link destinations and unwraps inline math images
+        // to their alt text without counting `persona-math:…` URLs toward column width.
         #expect(MarkdownTableText.plain("[notes.md](persona-path:/work/(drafts)/notes.md)") == "notes.md")
+        let formulaCell = MathMarkdown.rewrite("$x^2$")
+        #expect(MarkdownTableText.plain(formulaCell) == "x^2")
+        let formulaTable = MathMarkdown.rewrite("| Area | Formula | Note |\n| --- | --- | --- |\n| A | $x^2$ | ok |")
+        let formulaMeasure = MarkdownTableText.measure(formulaTable, fontSize: 15)
+        let formulaPlainMeasure = MarkdownTableText.measure("| Area | Formula | Note |\n| --- | --- | --- |\n| A | x^2 | ok |", fontSize: 15)
+        #expect(formulaMeasure.natural == formulaPlainMeasure.natural)
+        #expect(!TablePlan.fit(formulaMeasure, width: 320).scrolls)
+
+        // Malformed inputs with thousands of unclosed backticks or empty link openers stay strictly linear and intact.
+        for malformed in [
+            String(repeating: "`", count: 4000) + "](",
+            "`` " + String(repeating: "` ", count: 2000) + "](",
+            "`x`" + String(repeating: "[](", count: 2000),
+        ] {
+            #expect(MarkdownTableText.unwrapLinks(malformed, onlyWithCode: true) == malformed)
+            #expect(MarkdownTableText.unwrapLinks(malformed, onlyWithCode: false) == malformed)
+        }
 
         // A 6-column table with a long unspaced code path scrolls with the path column capped at `scrollCap`;
         // a 2-column table with the same path fits with exact fixed column widths (`minimum == maximum`).

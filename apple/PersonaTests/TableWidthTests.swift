@@ -358,5 +358,83 @@ struct TableWidthTests {
         #expect(scroll.bounds.width <= maxContentWidth + 1)
         #expect(scroll.contentSize.width > scroll.bounds.width + 1)
         #expect(abs(scroll.contentSize.height - scroll.bounds.height) <= 1)
+
+        // Render the full 6-column scrolling table grid at its exact scrolling `TablePlan` widths and verify that
+        // neither a single long unspaced path nor a two-path cell in column 5 paints into adjacent column 6.
+        let bodyFontSize = Theme.Level.body.size * ReplyMetrics.table * Theme.Font.scale
+        let pathCases = [
+            "`drafts/pr-example-44948-followup-format-check.md`",
+            "`drafts/pr-alpha.md` / `drafts/pr-beta-validation-and-exempt.md`",
+        ]
+        for cell in pathCases {
+            let longRow = CodeCopyMarkdown.linked("""
+            | # | 任务 | 状态 | PR | 草稿路径 | 备注说明列 |
+            | --- | --- | --- | --- | --- | --- |
+            | 1 | 修复表格 | 完成 | #44948 | \(cell) |  |
+            """)
+            let shortRow = CodeCopyMarkdown.linked("""
+            | # | 任务 | 状态 | PR | 草稿路径 | 备注说明列 |
+            | --- | --- | --- | --- | --- | --- |
+            | 1 | 修复表格 | 完成 | #44948 | `a.md` |  |
+            """)
+            let measured = MarkdownTableText.measure(MarkdownContent(longRow).renderMarkdown(), fontSize: bodyFontSize)
+            let scrollPlan = TablePlan.fit(measured, width: maxContentWidth)
+            #expect(scrollPlan.scrolls && scrollPlan.minimum.count == 6 && scrollPlan.minimum[4] == TablePlan.scrollCap)
+            let totalWidth = scrollPlan.minimum.reduce(0, +) + TablePlan.chrome(columns: 6)
+
+            func renderGrid(_ source: String) throws -> CGImage {
+                let grid = Markdown(MarkdownContent(source))
+                    .markdownBlockStyle(\.table) { config in
+                        FittedTable.framed(FittedTable.drawn(config.label))
+                            .environment(\.tableColumns, scrollPlan)
+                            .environment(\.tableColumnAlignments, measured.alignments)
+                    }
+                    .markdownTheme(.persona)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .environment(\.colorScheme, .light)
+                    .environment(\.dynamicTypeSize, .large)
+                let renderer = ImageRenderer(content: grid)
+                renderer.proposedSize = ProposedViewSize(width: totalWidth, height: nil)
+                renderer.scale = 2
+                return try #require(renderer.cgImage)
+            }
+
+            let shortImage = try renderGrid(shortRow)
+            let longImage = try renderGrid(longRow)
+            #expect(longImage.height > shortImage.height, "scrolling column 5 should wrap onto multiple lines for \(cell)")
+
+            var pixels = [UInt8](repeating: 0, count: longImage.width * longImage.height * 4)
+            let context = try #require(CGContext(
+                data: &pixels, width: longImage.width, height: longImage.height, bitsPerComponent: 8,
+                bytesPerRow: longImage.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.draw(longImage, in: CGRect(x: 0, y: 0, width: longImage.width, height: longImage.height))
+            func alpha(x: Int, row: Int) -> UInt8 { pixels[(row * longImage.width + x) * 4 + 3] }
+
+            let lastInkRow = try #require((0..<longImage.height).reversed().first { row in
+                (0..<longImage.width).contains { alpha(x: $0, row: row) != 0 }
+            })
+            let bandBottom = max(0, lastInkRow - 6)
+            let bandTop = max(0, bandBottom - max(longImage.height - shortImage.height, 16))
+
+            let col5Origin = TablePlan.gridGap
+                + (0..<4).reduce(CGFloat(0)) { $0 + scrollPlan.minimum[$1] + 2 * TablePlan.cellInset + TablePlan.gridGap }
+                + TablePlan.cellInset
+            let col5Left = Int(col5Origin * 2)
+            let col5Right = min(longImage.width, Int((col5Origin + scrollPlan.minimum[4]) * 2))
+            let col6Left = min(longImage.width, Int((col5Origin + scrollPlan.minimum[4] + TablePlan.cellInset + TablePlan.gridGap + 2) * 2))
+            let col6Right = max(col6Left, longImage.width - 12)
+            #expect(col6Right > col6Left + 20)
+
+            var col5Ink = 0
+            var col6Spill = 0
+            for row in bandTop..<bandBottom {
+                for x in col5Left..<col5Right where alpha(x: x, row: row) != 0 { col5Ink += 1 }
+                for x in col6Left..<col6Right where alpha(x: x, row: row) != 0 { col6Spill += 1 }
+            }
+            #expect(col5Ink > 0, "expected wrapped code ink in scrolling column 5 for \(cell)")
+            #expect(col6Spill == 0, "scrolling column 5 spilled \(col6Spill) pixels into adjacent column 6 for \(cell)")
+        }
     }
 }
