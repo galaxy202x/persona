@@ -1139,16 +1139,30 @@ func formatTodoWithSupervision(t Todo, supervision *Supervision) Todo {
 	out.Agents = todolist.OrderAgents(t.Agents, func(a TodoAgent) bool { return a.DismissedAt != nil },
 		func(a TodoAgent) time.Time { return a.LinkedAt }, func(a TodoAgent) *time.Time { return a.ReleasedAt })
 	out.Supervision = supervision
-	if out.Supervision != nil && out.Supervision.Progress != nil && !out.Supervision.Progress.activeForAgents(out.Agents) {
-		v := *out.Supervision
-		v.Progress = nil
-		out.Supervision = &v
+	if out.Supervision != nil && !progressActive(out.Supervision.Progress, out.Agents) {
+		out.Supervision.Progress = nil
 	}
 	if out.Supervision != nil && out.Supervision.State == reviewNeedsUser && triageReviewState(out) != reviewNeedsUser {
 		out.Supervision.State = "" // its old review stays in history; only a fresh review may ask the owner again
 	}
 	projectCriterionReviews(&out)
 	return out
+}
+
+func activeTodoAgent(a TodoAgent) (string, string, bool) { return a.MachineID, a.SessionID, a.active() && a.StartError == "" }
+func progressActive(p *TaskProgress, agents []TodoAgent) bool {
+	return p == nil || projection.ProgressActiveForAgents(p.machine, p.session, agents, activeTodoAgent)
+}
+func clearTodoProgress(t *Todo) {
+	v := t.Supervision.clone()
+	v.Progress = nil
+	t.Supervision = v
+}
+func clearSessionProgress(t *Todo, mid, sid string, openOnly bool) {
+	if (!openOnly || t.DoneAt == nil) && t.Supervision != nil && t.Supervision.Progress != nil &&
+		projection.ProgressFromSession(t.Supervision.Progress.machine, t.Supervision.Progress.session, mid, sid) {
+		clearTodoProgress(t)
+	}
 }
 
 // ---- reading them ----
@@ -2007,11 +2021,7 @@ func (s *Service) todoRoutes() {
 						break
 					}
 				}
-				if target.Supervision != nil && target.Supervision.Progress.fromSession(mid, sid) {
-					v := target.Supervision.clone()
-					v.Progress = nil
-					target.Supervision = v
-				}
+				clearSessionProgress(target, mid, sid, false)
 				target.UpdatedAt = now
 			}
 			if s.todos.activeBySession[key] == todoID {
@@ -2383,12 +2393,7 @@ func (s *Service) renameTodoSpaceInMemory(machineID, oldSpace, newSpace string) 
 
 // dropSpaceLocked takes a space off t with the agent links it brought, whose sessions then work for t no more (b.mu held).
 func (b *todoBook) dropSpaceLocked(t *Todo, machineID, space string, now time.Time) {
-	var keptSpaces []TodoSpace
-	for _, sp := range t.Spaces {
-		if !(sp.MachineID == machineID && sp.Space == space) {
-			keptSpaces = append(keptSpaces, sp)
-		}
-	}
+	keptSpaces := slices.DeleteFunc(slices.Clone(t.Spaces), func(sp TodoSpace) bool { return sp.MachineID == machineID && sp.Space == space })
 	var keptAgents []TodoAgent
 	for _, a := range t.Agents {
 		if a.Source != "space" || a.Via != spaceKey(machineID, space) {
@@ -2397,11 +2402,7 @@ func (b *todoBook) dropSpaceLocked(t *Todo, machineID, space string, now time.Ti
 			if key := [2]string{a.MachineID, a.SessionID}; b.activeBySession[key] == t.ID {
 				delete(b.activeBySession, key)
 			}
-			if t.DoneAt == nil && t.Supervision != nil && t.Supervision.Progress.fromSession(a.MachineID, a.SessionID) {
-				v := t.Supervision.clone()
-				v.Progress = nil
-				t.Supervision = v
-			}
+			clearSessionProgress(t, a.MachineID, a.SessionID, true)
 		}
 	}
 	t.Spaces, t.Agents, t.UpdatedAt = keptSpaces, keptAgents, now
@@ -2643,11 +2644,7 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 			for i := range other.Agents {
 				if other.Agents[i].MachineID == mid && other.Agents[i].SessionID == sid && other.Agents[i].ReleasedAt == nil {
 					other.Agents[i].ReleasedAt = &linkedAt
-					if other.DoneAt == nil && other.Supervision != nil && other.Supervision.Progress.fromSession(mid, sid) {
-						v := other.Supervision.clone()
-						v.Progress = nil
-						other.Supervision = v
-					}
+					clearSessionProgress(other, mid, sid, true)
 					other.UpdatedAt = now
 					s.todos.cutoffs.Touch(oid)
 				}
@@ -2673,18 +2670,10 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 				target.Agents[i].Source = source
 				target.Agents[i].Via = via
 				target.Agents[i].LinkedAt = linkedAt
-				if title != "" {
-					target.Agents[i].Title = title
-				}
-				if cwd != "" {
-					target.Agents[i].Cwd = cwd
-				}
-				if agent != "" {
-					target.Agents[i].Agent = agent
-				}
-				if startError != "" {
-					target.Agents[i].StartError = startError
-				}
+				target.Agents[i].Title = cmp.Or(title, target.Agents[i].Title)
+				target.Agents[i].Cwd = cmp.Or(cwd, target.Agents[i].Cwd)
+				target.Agents[i].Agent = cmp.Or(agent, target.Agents[i].Agent)
+				target.Agents[i].StartError = cmp.Or(startError, target.Agents[i].StartError)
 				found = true
 				break
 			}
@@ -2701,15 +2690,10 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 		if leavesSomeday {
 			target.SomedayUntil = nil
 		}
-		if target.Supervision != nil && target.Supervision.Progress != nil {
-			p := target.Supervision.Progress
-			if p.machine != mid || p.session != sid {
-				if source != sourceSpawned || p.Kind == upReportDone || !p.activeForAgents(target.Agents) {
-					v := target.Supervision.clone()
-					v.Progress = nil
-					target.Supervision = v
-				}
-			}
+		if target.Supervision != nil && target.Supervision.Progress != nil &&
+			projection.ShouldClearProgressOnLink(target.Supervision.Progress.machine, target.Supervision.Progress.session,
+				target.Supervision.Progress.Kind, upReportDone, mid, sid, source == sourceSpawned, target.Agents, activeTodoAgent) {
+			clearTodoProgress(target)
 		}
 		if target.DoneAt == nil { // as loadTodosLocked has it: only an open todo's agents work for it
 			s.todos.activeBySession[[2]string{mid, sid}] = todoID

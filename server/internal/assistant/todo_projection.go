@@ -993,9 +993,8 @@ func projectionFacts(t listedTodo, sessions map[[2]string]proto.Session, loc *ti
 			f.Supervision.Reviews[i] = projection.Review{At: r.At, Verdict: r.Verdict, By: r.By, Note: r.Note, Reason: r.Reason,
 				Recommend: r.Recommend}
 		}
-		if v.Progress != nil && v.Progress.activeForAgents(t.Agents) {
-			f.Supervision.Progress = &projection.Progress{Kind: v.Progress.Kind, At: v.Progress.At,
-				MachineID: v.Progress.machine, SessionID: v.Progress.session}
+		if v.Progress != nil && progressActive(v.Progress, t.Agents) {
+			f.Supervision.Progress = &projection.Progress{Kind: v.Progress.Kind, At: v.Progress.At, MachineID: v.Progress.machine, SessionID: v.Progress.session}
 		}
 	}
 	f.Check = t.Check

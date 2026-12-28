@@ -103,3 +103,59 @@ func TestActiveProgressIgnoresFailedStartAgent(t *testing.T) {
 		t.Fatalf("settledSupervisedFinish with failed-start agent = (%v, %v), want (%v, true)", at, ok, doneProgressAt)
 	}
 }
+
+func TestProgressScopeHelpers(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	rel := now.Add(-time.Minute)
+	activeFn := func(a Agent) (string, string, bool) {
+		return a.MachineID, a.SessionID, a.ReleasedAt == nil && a.DismissedAt == nil && a.StartError == ""
+	}
+
+	if !ProgressFromSession("m1", "s1", "m1", "s1") {
+		t.Fatal("ProgressFromSession exact match = false, want true")
+	}
+	if ProgressFromSession("", "s1", "", "s1") || ProgressFromSession("m1", "s1", "m1", "s2") {
+		t.Fatal("ProgressFromSession matched empty or different session")
+	}
+
+	agentsS1AndS2 := []Agent{
+		{MachineID: "m1", SessionID: "s1"},
+		{MachineID: "m1", SessionID: "s2"},
+	}
+	agentsS1ReleasedS2Active := []Agent{
+		{MachineID: "m1", SessionID: "s1", ReleasedAt: &rel},
+		{MachineID: "m1", SessionID: "s2"},
+	}
+	agentsS1ReleasedFailedS2 := []Agent{
+		{MachineID: "m1", SessionID: "s1", ReleasedAt: &rel},
+		{MachineID: "m1", SessionID: "s2", StartError: "spawn failed"},
+	}
+
+	// Same session never clears.
+	if ShouldClearProgressOnLink("m1", "s1", "progress", progressKindDone, "m1", "s1", false, agentsS1AndS2, activeFn) {
+		t.Fatal("ShouldClearProgressOnLink cleared progress for the same session")
+	}
+	// Non-spawned session switch clears prior session's progress.
+	if !ShouldClearProgressOnLink("m1", "s1", "progress", progressKindDone, "m1", "s2", false, agentsS1AndS2, activeFn) {
+		t.Fatal("ShouldClearProgressOnLink did not clear progress on replacement session switch")
+	}
+	// Spawned subagent keeps live non-done progress from an active parent session.
+	if ShouldClearProgressOnLink("m1", "s1", "progress", progressKindDone, "m1", "s2", true, agentsS1AndS2, activeFn) {
+		t.Fatal("ShouldClearProgressOnLink cleared active parent progress when spawned subagent linked")
+	}
+	// Spawned subagent still clears done progress and stale progress from a released session.
+	if !ShouldClearProgressOnLink("m1", "s1", progressKindDone, progressKindDone, "m1", "s2", true, agentsS1AndS2, activeFn) {
+		t.Fatal("ShouldClearProgressOnLink kept done progress when spawned subagent linked")
+	}
+	if !ShouldClearProgressOnLink("m1", "s1", "progress", progressKindDone, "m1", "s2", true, agentsS1ReleasedS2Active, activeFn) {
+		t.Fatal("ShouldClearProgressOnLink kept released session progress when spawned subagent linked")
+	}
+	// Failed-start agent does not mask prior session progress.
+	if !ProgressActiveForAgents("m1", "s1", agentsS1ReleasedFailedS2, activeFn) {
+		t.Fatal("ProgressActiveForAgents hid prior progress due to failed-start agent")
+	}
+	// Untagged progress always stays visible.
+	if !ProgressActiveForAgents("", "", agentsS1ReleasedS2Active, activeFn) {
+		t.Fatal("ProgressActiveForAgents hid untagged progress")
+	}
+}

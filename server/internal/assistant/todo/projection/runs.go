@@ -519,23 +519,12 @@ func activeProgress(f *Facts) *Progress {
 		return nil
 	}
 	p := f.Supervision.Progress
-	if p.MachineID == "" || p.SessionID == "" {
-		return p
+	if !ProgressActiveForAgents(p.MachineID, p.SessionID, f.Agents, func(a Agent) (string, string, bool) {
+		return a.MachineID, a.SessionID, a.ReleasedAt == nil && a.DismissedAt == nil && a.StartError == ""
+	}) {
+		return nil
 	}
-	hasActive := false
-	for _, a := range f.Agents {
-		if a.ReleasedAt != nil || a.DismissedAt != nil || a.StartError != "" {
-			continue
-		}
-		hasActive = true
-		if a.MachineID == p.MachineID && a.SessionID == p.SessionID {
-			return p
-		}
-	}
-	if !hasActive {
-		return p
-	}
-	return nil
+	return p
 }
 
 // lastActivity is the last moment at now that the to-do or any of its active runs moved: its own times, its ledger's,

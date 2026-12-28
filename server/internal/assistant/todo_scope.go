@@ -720,10 +720,7 @@ func (s *Service) keepLinksLocked(id, machine, key string, keep db.KeptLinks) {
 		if run := [2]string{machine, a.SessionID}; s.todos.activeBySession[run] == id {
 			delete(s.todos.activeBySession, run)
 		}
-		if t.DoneAt == nil && t.Supervision != nil && t.Supervision.Progress.fromSession(machine, a.SessionID) {
-			t.Supervision = t.Supervision.clone()
-			t.Supervision.Progress = nil
-		}
+		clearSessionProgress(t, machine, a.SessionID, true)
 	}
 }
 

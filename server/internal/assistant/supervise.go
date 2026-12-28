@@ -140,35 +140,9 @@ type TaskProgress struct {
 	Detail string    `json:"detail,omitempty"`
 	At     time.Time `json:"at"`
 	// machine and session name the Agent that sent this report (in memory only, never on the wire), so done
-	// settlement (#16418) and wire/projection views scope progress to the active Agent session rather than leaking
-	// stale reports across session switches or continuations.
+	// settlement (#16418) and wire/projection views scope progress to the active Agent session.
 	machine string
 	session string
-}
-
-// fromSession reports whether p was reported by (machine, session).
-func (p *TaskProgress) fromSession(machine, session string) bool {
-	return p != nil && p.machine != "" && p.session != "" && p.machine == machine && p.session == session
-}
-
-// activeForAgents reports whether p belongs to an active (non-released, non-dismissed, non-failed-start) session in
-// agents. Untagged progress (no machine/session) and progress on a to-do with no active agents stay visible so system
-// notices and post-completion summaries remain intact.
-func (p *TaskProgress) activeForAgents(agents []TodoAgent) bool {
-	if p == nil || p.machine == "" || p.session == "" {
-		return true
-	}
-	hasActive := false
-	for _, a := range agents {
-		if !a.active() || a.StartError != "" {
-			continue
-		}
-		hasActive = true
-		if a.MachineID == p.machine && a.SessionID == p.session {
-			return true
-		}
-	}
-	return !hasActive
 }
 
 // TaskReview is one review: the assistant's verdict, with each criterion's evidence or gap.
@@ -740,7 +714,7 @@ func (s *Service) startSupervisionRound(ctx context.Context, id string) {
 		s.logf("task %s: new supervision round: %v", id, err)
 		return
 	}
-	s.clearProgress(ctx, id)
+	mutateProgress(ctx, s, id, func(cur *TaskProgress) (*TaskProgress, bool) { return nil, cur != nil })
 	if wasParked {
 		s.dropPendingSignals(id, sigParkedDue)
 	}
@@ -1057,17 +1031,14 @@ func (s *Service) refreshTodoSupervision(ctx context.Context, id string) {
 
 // noteProgress keeps p as supervised task id's progress (in memory, no ledger write: see Supervision.Progress) and
 // tells the apps; false when id is no supervised task or p is a legacy startup notice.
-func (s *Service) noteProgress(ctx context.Context, id string, p TaskProgress) bool {
-	if isCodexRouteProgress(&p) {
-		return false
-	}
+func mutateProgress(ctx context.Context, s *Service, id string, fn func(*TaskProgress) (*TaskProgress, bool)) bool {
 	s.todos.mu.Lock()
-	cur := s.todos.todos[id]
-	ok := cur != nil && cur.Supervision != nil
-	if ok {
-		v := cur.Supervision.clone()
-		v.Progress = &p
-		cur.Supervision = v
+	var ok bool
+	if cur := s.todos.todos[id]; cur != nil && cur.Supervision != nil {
+		if next, changed := fn(cur.Supervision.Progress); changed {
+			v := cur.Supervision.clone()
+			v.Progress, cur.Supervision, ok = next, v, true
+		}
 	}
 	s.todos.mu.Unlock()
 	if ok {
@@ -1075,41 +1046,11 @@ func (s *Service) noteProgress(ctx context.Context, id string, p TaskProgress) b
 	}
 	return ok
 }
-
-// clearProgress drops any in-memory progress report on supervised task id, e.g. when a new supervision round takes
-// over for a replacement or continuation Agent so prior-session reports cannot linger across rounds.
-func (s *Service) clearProgress(ctx context.Context, id string) {
-	s.todos.mu.Lock()
-	cur := s.todos.todos[id]
-	cleared := false
-	if cur != nil && cur.Supervision != nil && cur.Supervision.Progress != nil {
-		v := cur.Supervision.clone()
-		v.Progress = nil
-		cur.Supervision = v
-		cleared = true
-	}
-	s.todos.mu.Unlock()
-	if cleared {
-		s.todosChanged(ctx)
-	}
+func (s *Service) noteProgress(ctx context.Context, id string, p TaskProgress) bool {
+	return !isCodexRouteProgress(&p) && mutateProgress(ctx, s, id, func(*TaskProgress) (*TaskProgress, bool) { return &p, true })
 }
-
-// clearDoneProgress drops a prior turn's in-memory done report when a new turn begins on supervised task id, so an
-// earlier done report cannot settle shells left behind by a later turn (#16418).
 func (s *Service) clearDoneProgress(ctx context.Context, id string) {
-	s.todos.mu.Lock()
-	cur := s.todos.todos[id]
-	cleared := false
-	if cur != nil && cur.Supervision != nil && cur.Supervision.Progress != nil && cur.Supervision.Progress.Kind == upReportDone {
-		v := cur.Supervision.clone()
-		v.Progress = nil
-		cur.Supervision = v
-		cleared = true
-	}
-	s.todos.mu.Unlock()
-	if cleared {
-		s.todosChanged(ctx)
-	}
+	mutateProgress(ctx, s, id, func(cur *TaskProgress) (*TaskProgress, bool) { return nil, cur != nil && cur.Kind == upReportDone })
 }
 
 // ---- the snapshot ----

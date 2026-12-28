@@ -1204,24 +1204,16 @@ func (s *Service) releaseStoppedAgentsAt(ctx context.Context, id string, stopped
 }
 
 func (b *todoBook) releaseAgentsLocked(t *Todo, stopped taskapp.AgentLinks, at time.Time) {
-	clearProgress := false
 	for _, a := range stopped {
 		for i := range t.Agents {
 			if t.Agents[i].MachineID == a.MachineID() && t.Agents[i].SessionID == a.SessionID() && t.Agents[i].ReleasedAt == nil {
 				t.Agents[i].ReleasedAt = &at
 			}
 		}
-		if t.DoneAt == nil && t.Supervision != nil && t.Supervision.Progress.fromSession(a.MachineID(), a.SessionID()) {
-			clearProgress = true
-		}
+		clearSessionProgress(t, a.MachineID(), a.SessionID(), true)
 		if key := [2]string{a.MachineID(), a.SessionID()}; b.activeBySession[key] == t.ID {
 			delete(b.activeBySession, key)
 		}
-	}
-	if clearProgress {
-		v := t.Supervision.clone()
-		v.Progress = nil
-		t.Supervision = v
 	}
 }
 
