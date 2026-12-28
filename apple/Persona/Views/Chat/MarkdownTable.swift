@@ -173,11 +173,128 @@ nonisolated enum MarkdownTableText {
 
     /// `**a**`, `` `b` ``, `[c](u)`, `<u>` → the words shown; `<br>` a line break, as MarkdownUI draws it.
     static func plain(_ s: String) -> String {
-        var t = s.replacingOccurrences(of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+        var t = unwrapLinks(s, onlyWithCode: false)
         t = replacingLineBreaks(in: t)
         t = t.replacingOccurrences(of: #"<(https?://[^>]*)>"#, with: "$1", options: .regularExpression)
         for m in ["**", "__", "`", "~~"] { t = t.replacingOccurrences(of: m, with: "") }
         return t
+    }
+
+    /// Replaces inline Markdown links `[label](destination)` with `label` in a single bounded pass. When `onlyWithCode`
+    /// is true, only links whose label contains a code span are unwrapped so `AttributedString(markdown:)` keeps `.code`
+    /// presentation intent inside links (`CodeCopyMarkdown`, `PathMarkdown`, bold/mixed code links, and balanced
+    /// parentheses or titles in destinations). Images (`![...]`) and bracket text inside code spans stay intact.
+    static func unwrapLinks(_ text: String, onlyWithCode: Bool) -> String {
+        guard text.contains("]("), !onlyWithCode || text.contains("`") else { return text }
+        let u = Array(text.utf16)
+        let n = u.count
+        let backslash: UInt16 = 0x5C, backtick: UInt16 = 0x60, bang: UInt16 = 0x21
+        let openBracket: UInt16 = 0x5B, closeBracket: UInt16 = 0x5D
+        let openParen: UInt16 = 0x28, closeParen: UInt16 = 0x29
+        let lessThan: UInt16 = 0x3C, greaterThan: UInt16 = 0x3E
+        let space: UInt16 = 0x20, tab: UInt16 = 0x09, quote: UInt16 = 0x22, apostrophe: UInt16 = 0x27
+
+        func codeSpanEnd(from start: Int) -> Int? {
+            var ticks = 0
+            while start + ticks < n, u[start + ticks] == backtick { ticks += 1 }
+            var j = start + ticks
+            while j < n {
+                if u[j] == backtick {
+                    var run = 0
+                    while j + run < n, u[j + run] == backtick { run += 1 }
+                    if run == ticks { return j + run }
+                    j += run
+                } else {
+                    j += 1
+                }
+            }
+            return nil
+        }
+
+        func destinationEnd(from start: Int) -> Int? {
+            var k = start
+            while k < n, u[k] == space || u[k] == tab { k += 1 }
+            guard k < n else { return nil }
+            if u[k] == lessThan {
+                k += 1
+                while k < n, u[k] != greaterThan {
+                    if u[k] == lessThan { return nil }
+                    k += (u[k] == backslash && k + 1 < n) ? 2 : 1
+                }
+                guard k < n else { return nil }
+                k += 1
+            } else {
+                var depth = 0
+                while k < n, u[k] != space, u[k] != tab {
+                    if u[k] == backslash, k + 1 < n { k += 2; continue }
+                    if u[k] == closeParen, depth == 0 { break }
+                    if u[k] == openParen { depth += 1 }
+                    else if u[k] == closeParen { depth -= 1 }
+                    k += 1
+                }
+                guard depth == 0 else { return nil }
+            }
+            let destEnd = k
+            while k < n, u[k] == space || u[k] == tab { k += 1 }
+            if k < n, k > destEnd, u[k] == quote || u[k] == apostrophe || u[k] == openParen {
+                let endTitle: UInt16 = u[k] == openParen ? closeParen : u[k]
+                k += 1
+                while k < n, u[k] != endTitle {
+                    k += (u[k] == backslash && k + 1 < n) ? 2 : 1
+                }
+                guard k < n else { return nil }
+                k += 1
+                while k < n, u[k] == space || u[k] == tab { k += 1 }
+            }
+            return k < n && u[k] == closeParen ? k + 1 : nil
+        }
+
+        var out: [UInt16] = []
+        out.reserveCapacity(n)
+        var changed = false
+        var scanBudget = max(n * 2, 64)
+        var i = 0
+        while i < n {
+            if u[i] == backslash, i + 1 < n {
+                out.append(u[i]); out.append(u[i + 1]); i += 2; continue
+            }
+            if u[i] == backtick, let end = codeSpanEnd(from: i) {
+                out.append(contentsOf: u[i..<end]); i = end; continue
+            }
+            if u[i] == bang, i + 1 < n, u[i + 1] == openBracket {
+                out.append(u[i]); out.append(u[i + 1]); i += 2; continue
+            }
+            if u[i] == openBracket, scanBudget > 0 {
+                var j = i + 1
+                var depth = 0
+                var hasCode = false
+                var matched = false
+                while j < n, scanBudget > 0 {
+                    scanBudget -= 1
+                    if u[j] == backslash, j + 1 < n { j += 2; continue }
+                    if u[j] == backtick, let end = codeSpanEnd(from: j) {
+                        hasCode = true; j = end; continue
+                    }
+                    if u[j] == openBracket { depth += 1; j += 1; continue }
+                    if u[j] == closeBracket {
+                        if depth == 0 { matched = true; break }
+                        depth -= 1; j += 1; continue
+                    }
+                    j += 1
+                }
+                if matched, j + 1 < n, u[j + 1] == openParen,
+                   let after = destinationEnd(from: j + 2),
+                   !onlyWithCode || hasCode {
+                    out.append(contentsOf: u[(i + 1)..<j])
+                    changed = true
+                    i = after
+                    continue
+                }
+            }
+            out.append(u[i])
+            i += 1
+        }
+        return changed ? String(decoding: out, as: UTF16.self) : text
     }
 
     private static func replacingLineBreaks(in text: String) -> String {
@@ -203,10 +320,10 @@ nonisolated enum MarkdownTableText {
     /// A cell's words styled as the cell draws them (`CellFonts`), so they are measured as wide as they are drawn: inline
     /// code measured in the body font made a column of code narrower than drawn, and a table planned to fit ran past
     /// the reply's right edge (#39801).
-    /// A link whose words are a code span is measured without its address (brackets in it are escaped): in a link the parser does
-    /// not say that words are code, and in a chat every span is in one that copies it (`CodeCopyMarkdown`).
+    /// Any link containing a code span is measured without its address: in a link the parser does not preserve `.code`
+    /// presentation intent, and in a chat every span is wrapped in a copy or file-path link (`CodeCopyMarkdown`, `PathMarkdown`).
     private static func styledCell(_ written: String, fonts: CellFonts) -> NSAttributedString {
-        let source = written.contains("`](") ? written.replacingOccurrences(of: #"\[(\u2007*(?:`[^`]{1,400}`|``.{1,400}?``))\]\((?:[^)\\\s]|\\.)*\)"#, with: "$1", options: .regularExpression) : written
+        let source = unwrapLinks(written, onlyWithCode: true)
         // Most cells need only the plain-text conversion. Parse possible strong and code runs with Markdown's escape and
         // nesting rules, including strong text inside links and literal asterisks inside code spans.
         if source.contains("**") || source.contains("__") || source.contains("`") || source.contains("\\"),
@@ -525,6 +642,7 @@ struct FittedTableCell: View {
                 if config.row == 0 { FontWeight(.semibold) }
             }
             .relativeLineSpacing(.em(0.15))
+            .lineLimit(nil)
             .multilineTextAlignment(alignment)
             // The cell's own words, not the translation under them.
             .pressableLinks(config.content).formulaBaselines(config.content)
@@ -537,19 +655,32 @@ struct FittedTableCell: View {
             .fixedSize(horizontal: false, vertical: true)
         Group {
             if let columns, config.column < columns.minimum.count {
-                if columns.scrolls {
-                    // The horizontal scroll view first proposes no width. Give the label its column's width even then
-                    // so the Grid measures all its wrapped lines.
-                    label.frame(width: columns.minimum[config.column], alignment: place)
+                let minWidth = columns.minimum[config.column]
+                let maxWidth = config.column < columns.maximum.count ? columns.maximum[config.column] : minWidth
+                if columns.scrolls || abs(maxWidth - minWidth) < 0.01 {
+                    // Fixed column width (every scrolling column and every settled fitting column): always propose
+                    // the exact column width even when a horizontal ScrollView or Grid probes ideal size (`width: nil`),
+                    // so wrapped lines measure accurately and stay inside the column.
+                    label.frame(width: minWidth, alignment: place)
                 } else {
-                    label.frame(minWidth: columns.minimum[config.column], maxWidth: columns.maximum[config.column], alignment: place)
+                    label.frame(minWidth: minWidth, maxWidth: maxWidth, alignment: place)
                 }
             } else {
                 MaxWidthLayout(max: 280) { label } // a table cell outside a fitted table
             }
         }
+        .clipShape(CellHorizontalClip())
+        .contentShape(.rect)
         .padding(.horizontal, TablePlan.cellInset)
         .padding(.vertical, Theme.Space.sm)
+    }
+}
+
+/// Clips horizontal overflow at a cell's column width while leaving vertical drawing unclipped (preserving multi-line
+/// wraps and `InlineFormulaBaselines` descenders shifted below the baseline).
+private nonisolated struct CellHorizontalClip: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX, y: rect.minY - 1000, width: rect.width, height: rect.height + 2000))
     }
 }
 

@@ -159,6 +159,57 @@ struct TablePlanTests {
         #expect(MarkdownTableText.measure(path.linked { _ in true }.markdown, fontSize: 17).natural == MarkdownTableText.measure(path.source, fontSize: 17).natural)
     }
 
+    /// Long unspaced inline code paths, multi-path cells, bold/mixed code inside links, and destinations with balanced
+    /// parentheses or titles are unwrapped cleanly so measurement keeps the monospaced code face.
+    @Test func longCodePathLinksAndComplexLinkDestinationsMeasureAsCode() {
+        let longPath = "drafts/pr-example-44948-followup-format-check.md"
+        let twoPaths = "`drafts/pr-alpha.md` / `drafts/pr-beta-validation-and-exempt.md`"
+        for cell in [
+            "`\(longPath)`",
+            twoPaths,
+            "[**`\(longPath)`**](https://example.com/a_(b)_c)",
+            "[see `\(longPath)`](https://example.com/a_(b)_c \"draft\")",
+            "[```a``b```](https://example.com/triple)",
+        ] {
+            let plainCell = MarkdownTableText.unwrapLinks(cell, onlyWithCode: true)
+            let table = "| 草稿路径 | 备注 |\n| --- | --- |\n| \(cell) | 已核对 |"
+            let expected = "| 草稿路径 | 备注 |\n| --- | --- |\n| \(plainCell) | 已核对 |"
+            let chat = CodeCopyMarkdown.linked(table)
+            let measuredChat = MarkdownTableText.measure(MarkdownContent(chat).renderMarkdown(), fontSize: 15)
+            let measuredRaw = MarkdownTableText.measure(table, fontSize: 15)
+            let measuredPlain = MarkdownTableText.measure(expected, fontSize: 15)
+            #expect(measuredChat.natural == measuredPlain.natural && measuredChat.minimum == measuredPlain.minimum, "\(cell)")
+            #expect(measuredRaw.natural == measuredPlain.natural && measuredRaw.minimum == measuredPlain.minimum, "\(cell)")
+        }
+
+        // Literal link syntax inside a code span and inline images are never unwrapped.
+        #expect(MarkdownTableText.unwrapLinks("`[a](b)`", onlyWithCode: true) == "`[a](b)`")
+        #expect(MarkdownTableText.unwrapLinks("![`x`](persona-math:x)", onlyWithCode: true) == "![`x`](persona-math:x)")
+        // Plain-text extraction handles balanced parentheses in link destinations.
+        #expect(MarkdownTableText.plain("[notes.md](persona-path:/work/(drafts)/notes.md)") == "notes.md")
+
+        // A 6-column table with a long unspaced code path scrolls with the path column capped at `scrollCap`;
+        // a 2-column table with the same path fits with exact fixed column widths (`minimum == maximum`).
+        let wideTable = """
+        | # | 任务 | 状态 | PR | 草稿路径 | 备注 |
+        | --- | --- | --- | --- | --- | --- |
+        | 1 | A | 完成 | #44948 | `\(longPath)` | 已核对 |
+        | 2 | B | 待审 | #44950 | \(twoPaths) | 待合并 |
+        """
+        let wideMeasure = MarkdownTableText.measure(CodeCopyMarkdown.linked(wideTable), fontSize: 15)
+        let widePlan = TablePlan.fit(wideMeasure, width: 358)
+        #expect(widePlan.scrolls)
+        #expect(widePlan.minimum == widePlan.maximum)
+        #expect(widePlan.minimum[4] == TablePlan.scrollCap)
+
+        let narrowTable = "| 草稿路径 | 备注 |\n| --- | --- |\n| `\(longPath)` | 已核对 |"
+        let narrowMeasure = MarkdownTableText.measure(CodeCopyMarkdown.linked(narrowTable), fontSize: 15)
+        let narrowPlan = TablePlan.fit(narrowMeasure, width: 320)
+        #expect(!narrowPlan.scrolls)
+        #expect(narrowPlan.minimum == narrowPlan.maximum)
+        #expect(abs(narrowPlan.minimum.reduce(0, +) + TablePlan.chrome(columns: 2) - 320) < 0.5)
+    }
+
     @Test func anIconsRoomCountsWithItsName() {
         func least(_ cell: String) -> CGFloat { MarkdownTableText.measure("| t |\n| --- |\n| 看 \(cell) |", fontSize: 15).minimum[0] }
         let name = least("[notes.md](persona-path:/w/notes.md)"), withIcon = least("[\(PathMarkdown.mark)notes.md](persona-path:/w/notes.md)")
@@ -315,5 +366,79 @@ struct MarkdownTableTests {
         })
         #expect(alpha(x: 0, row: edgeRow) == 0)
         #expect(alpha(x: edge - 1, row: edgeRow) == 0)
+    }
+
+    @MainActor
+    @Test(arguments: [ColorScheme.light, .dark])
+    func longUnspacedCodeCellWrapsAndNeverPaintsIntoAdjacentColumn(scheme: ColorScheme) throws {
+        let previous = FittedTable.recentWidth
+        defer { FittedTable.recentWidth = previous }
+        let width: CGFloat = 320
+        FittedTable.recentWidth = width
+
+        let longPath = "drafts/pr-example-44948-followup-format-check.md"
+        let longMarkdown = CodeCopyMarkdown.linked("""
+        | 草稿路径 | 备注说明列 |
+        | --- | --- |
+        | `\(longPath)` |  |
+        """)
+        let shortMarkdown = CodeCopyMarkdown.linked("""
+        | 草稿路径 | 备注说明列 |
+        | --- | --- |
+        | `a.md` |  |
+        """)
+
+        func render(_ markdown: String) throws -> CGImage {
+            let view = Markdown(MarkdownContent(markdown))
+                .markdownTheme(.persona)
+                // Verify an outer single-line limit cannot collapse table cells into overflowing single-line truncation.
+                .lineLimit(1)
+                .frame(width: width, alignment: .leading)
+                .environment(\.colorScheme, scheme)
+                .environment(\.dynamicTypeSize, .large)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            return try #require(renderer.cgImage)
+        }
+
+        let shortImage = try render(shortMarkdown)
+        let longImage = try render(longMarkdown)
+        #expect(longImage.height > shortImage.height, "long code path should wrap onto multiple lines instead of staying on one line")
+
+        var pixels = [UInt8](repeating: 0, count: longImage.width * longImage.height * 4)
+        let context = try #require(CGContext(
+            data: &pixels, width: longImage.width, height: longImage.height, bitsPerComponent: 8,
+            bytesPerRow: longImage.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.draw(longImage, in: CGRect(x: 0, y: 0, width: longImage.width, height: longImage.height))
+        func alpha(x: Int, row: Int) -> UInt8 { pixels[(row * longImage.width + x) * 4 + 3] }
+
+        let bodyFontSize = Theme.Level.body.size * ReplyMetrics.table * Theme.Font.scale
+        let plan = TablePlan.fit(MarkdownTableText.measure(MarkdownContent(longMarkdown).renderMarkdown(), fontSize: bodyFontSize), width: width)
+        #expect(!plan.scrolls && plan.minimum.count == 2)
+
+        // Locate the table's bottom border (`lastInkRow`) and inspect the wrapped body band well below the header
+        // and above the bottom border.
+        let lastInkRow = try #require((0..<longImage.height).reversed().first { row in
+            (0..<longImage.width).contains { alpha(x: $0, row: row) != 0 }
+        })
+        let bandBottom = max(0, lastInkRow - 6)
+        let bandTop = max(0, bandBottom - max(longImage.height - shortImage.height, 16))
+
+        let col1Left = Int((TablePlan.gridGap + TablePlan.cellInset) * 2)
+        let col1Right = min(longImage.width, Int((TablePlan.gridGap + TablePlan.cellInset + plan.minimum[0]) * 2))
+        let col2Left = min(longImage.width, Int((TablePlan.gridGap + 2 * TablePlan.cellInset + plan.minimum[0] + TablePlan.gridGap + 2) * 2))
+        let col2Right = max(col2Left, longImage.width - 12)
+        #expect(col2Right > col2Left + 20)
+
+        var col1Ink = 0
+        var col2Spill = 0
+        for row in bandTop..<bandBottom {
+            for x in col1Left..<col1Right where alpha(x: x, row: row) != 0 { col1Ink += 1 }
+            for x in col2Left..<col2Right where alpha(x: x, row: row) != 0 { col2Spill += 1 }
+        }
+        #expect(col1Ink > 0, "expected wrapped code text ink in column 1")
+        #expect(col2Spill == 0, "column 1 code overflowed \(col2Spill) pixels into adjacent column 2")
     }
 }

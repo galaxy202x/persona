@@ -289,4 +289,74 @@ struct TableWidthTests {
         #expect(image.size.width <= 321)
         #expect(image.size.height > 40)
     }
+
+    /// Six-column scrolling table with long unspaced inline code paths keeps its scroll viewport within the reply box
+    /// and retains full multi-line wrapped height without clipping vertically or overflowing cell columns.
+    @Test func scrollingTableWithLongCodePathsStaysBoundedAndUnclippedVertically() async throws {
+        let previous = FittedTable.recentWidth
+        defer { FittedTable.recentWidth = previous }
+        FittedTable.recentWidth = nil
+
+        let markdown = CodeCopyMarkdown.linked("""
+        | # | 任务 | 状态 | PR | 草稿路径 | 备注 |
+        | --- | --- | --- | --- | --- | --- |
+        | 1 | 修复表格 | 完成 | #44948 | `drafts/pr-example-44948-followup-format-check.md` | 已核对 |
+        | 2 | 补回归 | 待审 | #44950 | `drafts/pr-alpha.md` / `drafts/pr-beta-validation-and-exempt.md` | 待合并 |
+        """)
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let hostWidth: CGFloat = 393
+        let maxContentWidth = hostWidth - 32 - 2 * Theme.Space.l
+        let drawn = Drawn()
+        let row = Markdown(MarkdownContent(markdown))
+            .markdownTheme(.persona)
+            .markdownSoftBreakMode(.lineBreak)
+            .environment(\.liftCopy, true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .chatBoxed(Theme.ChatBox.persona, on: true)
+            .backgroundPreferenceValue(LiftTables.self) { anchors in
+                GeometryReader { proxy in
+                    let rects = anchors.map { proxy[$0] }
+                    Color.clear.onChange(of: rects, initial: true) { _, now in drawn.tables = now }
+                }
+            }
+        let view = ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                row.flippedBack()
+            }
+        }
+        .contentMargins(.horizontal, 16, for: .scrollContent)
+        .flippedBack()
+        .environment(\.dynamicTypeSize, .large)
+        .frame(width: hostWidth, height: 852)
+
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
+        window.frame = CGRect(x: 0, y: 0, width: hostWidth, height: 852)
+        window.windowLevel = .alert + 1
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        var last: [CGRect] = [], steady = 0
+        for _ in 0..<40 where steady < 4 {
+            try await Task.sleep(for: .milliseconds(50))
+            window.layoutIfNeeded()
+            steady = drawn.tables == last && !drawn.tables.isEmpty ? steady + 1 : 0
+            last = drawn.tables
+        }
+
+        let table = try #require(drawn.tables.first, "no scrolling code-path table laid out")
+        #expect(table.height > 80, "wrapped code-path rows collapsed to height \(table.height)")
+
+        var scrolls: [UIScrollView] = []
+        func visit(_ v: UIView) {
+            if let s = v as? UIScrollView, s.bounds.width < hostWidth - 1 { scrolls.append(s) }
+            v.subviews.forEach(visit)
+        }
+        visit(window)
+        let scroll = try #require(scrolls.first, "expected horizontal scroll view for 6-column code-path table")
+        #expect(scroll.bounds.width <= maxContentWidth + 1)
+        #expect(scroll.contentSize.width > scroll.bounds.width + 1)
+        #expect(abs(scroll.contentSize.height - scroll.bounds.height) <= 1)
+    }
 }
