@@ -437,6 +437,22 @@ struct PlanOverlapAndSubtaskRollupTests {
         #expect(TodoDetailView.askRunSessionKey(missingRun, group: "work") == nil)
     }
 
+    @Test func askCardIdentifierScopePreventsMultiAskCollisions() {
+        let primaryCard = AskCard.cardIdentifier(todoID: "t01", askID: "run:a", isPrimary: true)
+        let primaryReview = AskCard.reviewIdentifier(todoID: "t01", askID: "run:a", isPrimary: true)
+        #expect(primaryCard == "ask.card.t01")
+        #expect(primaryReview == "ask.review.t01")
+
+        let secondCard = AskCard.cardIdentifier(todoID: "t01", askID: "run:b", isPrimary: false)
+        let secondReview = AskCard.reviewIdentifier(todoID: "t01", askID: "run:b", isPrimary: false)
+        let thirdReview = AskCard.reviewIdentifier(todoID: "t01", askID: "run:c", isPrimary: false)
+        #expect(secondCard == "ask.card.t01.run:b")
+        #expect(secondReview == "ask.review.t01.run:b")
+        #expect(primaryCard != secondCard)
+        #expect(primaryReview != secondReview)
+        #expect(secondReview != thirdReview)
+    }
+
     // MARK: - Settled plan coverage & superseded failed starts (#21809)
 
     @Test func settledPlanCardExcludesSkippedCoveredAndSupersededFromFailuresAndCounts() {

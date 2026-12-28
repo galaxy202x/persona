@@ -455,7 +455,9 @@ struct CoreTaskDetailView: View {
                                         Haptics.tap()
                                         model.open(key)
                                     }
-                                })
+                                },
+                                identifierScope: AskCard.identifierScope(todoID: todo.id, askID: ask.id,
+                                                                         isPrimary: ask.id == asks.first?.id))
                             .themedRow()
                             .accessibilityIdentifier(ask.id == asks.first?.id
                                                      ? "tasksKernel.core.detail.ask"

@@ -720,7 +720,7 @@ func (s *Service) keepLinksLocked(id, machine, key string, keep db.KeptLinks) {
 		if run := [2]string{machine, a.SessionID}; s.todos.activeBySession[run] == id {
 			delete(s.todos.activeBySession, run)
 		}
-		clearSessionProgress(t, machine, a.SessionID, true)
+		clearSessionProgress(t, machine, a.SessionID)
 	}
 }
 

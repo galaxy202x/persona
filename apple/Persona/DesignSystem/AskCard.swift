@@ -24,9 +24,27 @@ struct AskCard: View {
     var discuss: (() -> Void)? = nil
     /// A run's ask: opens the session it lives in (Review Plan ›, Review ›).
     var review: (() -> Void)? = nil
+    /// Accessibility suffix for controls inside this card; defaults to `todo.id` for single-ask compatibility.
+    var identifierScope: String? = nil
     /// After an answer or Later: its row folds the card away.
     var done: () -> Void = {}
     @State private var executionModes: [Int: String] = [:]
+
+    private var scopeID: String { identifierScope ?? todo.id }
+
+    /// Scope suffix for a card inside a multi-ask list: primary ask keeps `todo.id` (existing UI tests), secondary asks
+    /// qualify with `ask.id` so sibling `AskCard` roots and Review buttons never share an accessibility identifier.
+    nonisolated static func identifierScope(todoID: String, askID: String, isPrimary: Bool) -> String? {
+        isPrimary ? nil : "\(todoID).\(askID)"
+    }
+
+    nonisolated static func cardIdentifier(todoID: String, askID: String, isPrimary: Bool) -> String {
+        "ask.card." + (identifierScope(todoID: todoID, askID: askID, isPrimary: isPrimary) ?? todoID)
+    }
+
+    nonisolated static func reviewIdentifier(todoID: String, askID: String, isPrimary: Bool) -> String {
+        "ask.review." + (identifierScope(todoID: todoID, askID: askID, isPrimary: isPrimary) ?? todoID)
+    }
 
     private func executionChoice(for optionLabel: String) -> ExecutionPermissionChoice? {
         guard let list = ask.options, let index = list.firstIndex(where: { $0.label == optionLabel }),
@@ -57,7 +75,7 @@ struct AskCard: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("ask.card." + todo.id)
+        .accessibilityIdentifier("ask.card." + scopeID)
         .onChange(of: ask.id) { _, _ in executionModes = [:] }
     }
 
@@ -97,7 +115,7 @@ struct AskCard: View {
                 .font(Theme.Font.caption)
                 .foregroundStyle(Theme.cautionText)
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("ask.kept." + todo.id)
+                .accessibilityIdentifier("ask.kept." + scopeID)
             HStack(spacing: Theme.Space.s) {
                 Button {
                     Task {
@@ -110,7 +128,7 @@ struct AskCard: View {
                 .font(Theme.Font.captionStrong)
                 .themedButton(prominent: true)
                 .fixedSize()
-                .accessibilityIdentifier("ask.send-again." + todo.id)
+                .accessibilityIdentifier("ask.send-again." + scopeID)
                 if model.declinable(ask, todo: todo) {
                     Button {
                         Task {
@@ -123,7 +141,7 @@ struct AskCard: View {
                     .font(Theme.Font.captionStrong)
                     .themedButton()
                     .fixedSize()
-                    .accessibilityIdentifier("ask.decline." + todo.id)
+                    .accessibilityIdentifier("ask.decline." + scopeID)
                 }
             }
         }
@@ -210,7 +228,7 @@ struct AskCard: View {
             .font(Theme.Font.secondaryStrong)
             .themedButton(prominent: true)
             .accessibilityLabel(String(localized: "Retry \(todo.title) [To-dos Answers]"))
-            .accessibilityIdentifier("ask.retry." + todo.id)
+            .accessibilityIdentifier("ask.retry." + scopeID)
         } else if let recommended {
             answerButton(recommended, prominent: true)
         }
@@ -250,7 +268,7 @@ struct AskCard: View {
         .accessibilityLabel(prominent ? String(localized: "Choose \(option), the recommended option, for \(todo.title)")
                                       : String(localized: "Choose \(option) for \(todo.title)"))
         .accessibilityValue(armed ? String(localized: "Tap again to confirm") : "")
-        .accessibilityIdentifier("ask.option.\(index ?? -1)." + todo.id)
+        .accessibilityIdentifier("ask.option.\(index ?? -1)." + scopeID)
     }
 
     /// Later · Don't handle · Discuss…: the ask's other outcomes (task cards P4), as words in the accent.
@@ -282,7 +300,7 @@ struct AskCard: View {
             Text(words).lineLimit(1).foregroundStyle(Theme.accent).scaledFrame(minWidth: Theme.Size.tapTarget).tapTargetOutset()
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("ask.\(id)." + todo.id)
+        .accessibilityIdentifier("ask.\(id)." + scopeID)
     }
 
     /// Put off: one line that opens the card again, with the folds' ⌄.
@@ -302,7 +320,7 @@ struct AskCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityValue(String(localized: "Collapsed [To-dos Answers]"))
-        .accessibilityIdentifier("ask.laterLine." + todo.id)
+        .accessibilityIdentifier("ask.laterLine." + scopeID)
     }
 
     // MARK: The door
@@ -335,7 +353,7 @@ struct AskCard: View {
                 .font(Theme.Font.secondaryStrong)
                 .themedButton()
                 .fixedSize()
-                .accessibilityIdentifier("ask.review." + todo.id)
+                .accessibilityIdentifier("ask.review." + scopeID)
             }
         }
     }

@@ -356,7 +356,9 @@ struct TodoDetailView: View {
                         AskCard(ask: ask, todo: todo, model: .shared,
                                 review: Self.askRunSessionKey(ask, group: model.hub?.group ?? "").map { key in
                                     { openAgent(key) }
-                                })
+                                },
+                                identifierScope: AskCard.identifierScope(todoID: todo.id, askID: ask.id,
+                                                                         isPrimary: ask.id == asks.first?.id))
                             .padding(.vertical, Theme.Space.xs)
                             .accessibilityIdentifier("todo.detail.ask.\(ask.id)")
                     }

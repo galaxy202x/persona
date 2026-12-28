@@ -1158,8 +1158,8 @@ func clearTodoProgress(t *Todo) {
 	v.Progress = nil
 	t.Supervision = v
 }
-func clearSessionProgress(t *Todo, mid, sid string, openOnly bool) {
-	if (!openOnly || t.DoneAt == nil) && t.Supervision != nil && t.Supervision.Progress != nil &&
+func clearSessionProgress(t *Todo, mid, sid string) {
+	if t.DoneAt == nil && t.Supervision != nil && t.Supervision.Progress != nil &&
 		projection.ProgressFromSession(t.Supervision.Progress.machine, t.Supervision.Progress.session, mid, sid) {
 		clearTodoProgress(t)
 	}
@@ -2021,7 +2021,7 @@ func (s *Service) todoRoutes() {
 						break
 					}
 				}
-				clearSessionProgress(target, mid, sid, false)
+				clearSessionProgress(target, mid, sid)
 				target.UpdatedAt = now
 			}
 			if s.todos.activeBySession[key] == todoID {
@@ -2402,7 +2402,7 @@ func (b *todoBook) dropSpaceLocked(t *Todo, machineID, space string, now time.Ti
 			if key := [2]string{a.MachineID, a.SessionID}; b.activeBySession[key] == t.ID {
 				delete(b.activeBySession, key)
 			}
-			clearSessionProgress(t, a.MachineID, a.SessionID, true)
+			clearSessionProgress(t, a.MachineID, a.SessionID)
 		}
 	}
 	t.Spaces, t.Agents, t.UpdatedAt = keptSpaces, keptAgents, now
@@ -2644,7 +2644,7 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 			for i := range other.Agents {
 				if other.Agents[i].MachineID == mid && other.Agents[i].SessionID == sid && other.Agents[i].ReleasedAt == nil {
 					other.Agents[i].ReleasedAt = &linkedAt
-					clearSessionProgress(other, mid, sid, true)
+					clearSessionProgress(other, mid, sid)
 					other.UpdatedAt = now
 					s.todos.cutoffs.Touch(oid)
 				}

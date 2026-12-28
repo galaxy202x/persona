@@ -1210,7 +1210,7 @@ func (b *todoBook) releaseAgentsLocked(t *Todo, stopped taskapp.AgentLinks, at t
 				t.Agents[i].ReleasedAt = &at
 			}
 		}
-		clearSessionProgress(t, a.MachineID(), a.SessionID(), true)
+		clearSessionProgress(t, a.MachineID(), a.SessionID())
 		if key := [2]string{a.MachineID(), a.SessionID()}; b.activeBySession[key] == t.ID {
 			delete(b.activeBySession, key)
 		}
