@@ -193,12 +193,19 @@ struct TablePlanTests {
         // Literal link syntax inside a code span and inline images are never unwrapped in code-link mode.
         #expect(MarkdownTableText.unwrapLinks("`[a](b)`", onlyWithCode: true) == "`[a](b)`")
         #expect(MarkdownTableText.unwrapLinks("![`x`](persona-math:x)", onlyWithCode: true) == "![`x`](persona-math:x)")
+        // CommonMark title-only links (double-quoted, single-quoted, and parenthesized titles) unwrap cleanly
+        // without regressing bare destinations that begin with balanced parentheses.
+        #expect(MarkdownTableText.unwrapLinks("[see `x`]( \"a b\")", onlyWithCode: true) == "see `x`")
+        #expect(MarkdownTableText.unwrapLinks("[see `x`]( 'a b')", onlyWithCode: true) == "see `x`")
+        #expect(MarkdownTableText.unwrapLinks("[see `x`]( (a b))", onlyWithCode: true) == "see `x`")
+        #expect(MarkdownTableText.plain("[notes.md]((drafts)/notes.md)") == "notes.md")
         // Plain-text extraction handles balanced parentheses in link destinations and unwraps inline math images
         // to their alt text without counting `persona-math:…` URLs toward column width.
         #expect(MarkdownTableText.plain("[notes.md](persona-path:/work/(drafts)/notes.md)") == "notes.md")
-        let formulaCell = MathMarkdown.rewrite("$x^2$")
-        #expect(MarkdownTableText.plain(formulaCell) == "x^2")
+        let inlineFormula = MathMarkdown.rewrite("Area $x^2$")
+        #expect(MarkdownTableText.plain(inlineFormula) == "Area x^2")
         let formulaTable = MathMarkdown.rewrite("| Area | Formula | Note |\n| --- | --- | --- |\n| A | $x^2$ | ok |")
+        #expect(MarkdownTableText.rows(formulaTable) == [["Area", "Formula", "Note"], ["A", "x^2", "ok"]])
         let formulaMeasure = MarkdownTableText.measure(formulaTable, fontSize: 15)
         let formulaPlainMeasure = MarkdownTableText.measure("| Area | Formula | Note |\n| --- | --- | --- |\n| A | x^2 | ok |", fontSize: 15)
         #expect(formulaMeasure.natural == formulaPlainMeasure.natural)

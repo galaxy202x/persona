@@ -218,10 +218,30 @@ nonisolated enum MarkdownTableText {
             return (nil, ticksEnd)
         }
 
+        func titleEnd(from start: Int) -> Int? {
+            guard start < n, scanBudget > 0 else { return nil }
+            let open = u[start]
+            guard open == quote || open == apostrophe || open == openParen else { return nil }
+            let close: UInt16 = open == openParen ? closeParen : open
+            var k = start + 1
+            while k < n, scanBudget > 0, u[k] != close {
+                scanBudget -= 1
+                if open == openParen, u[k] == openParen { return nil }
+                k += (u[k] == backslash && k + 1 < n) ? 2 : 1
+            }
+            guard k < n, u[k] == close else { return nil }
+            k += 1
+            while k < n, scanBudget > 0, u[k] == space || u[k] == tab { scanBudget -= 1; k += 1 }
+            return k < n && u[k] == closeParen ? k + 1 : nil
+        }
+
         func destinationEnd(from start: Int) -> Int? {
             var k = start
             while k < n, scanBudget > 0, u[k] == space || u[k] == tab { scanBudget -= 1; k += 1 }
             guard k < n, scanBudget > 0 else { return nil }
+            if u[k] == closeParen { return k + 1 }
+            if let afterTitleOnly = titleEnd(from: k) { return afterTitleOnly }
+            guard scanBudget > 0 else { return nil }
             if u[k] == lessThan {
                 k += 1
                 while k < n, scanBudget > 0, u[k] != greaterThan {
@@ -246,15 +266,7 @@ nonisolated enum MarkdownTableText {
             let destEnd = k
             while k < n, scanBudget > 0, u[k] == space || u[k] == tab { scanBudget -= 1; k += 1 }
             if k < n, k > destEnd, scanBudget > 0, u[k] == quote || u[k] == apostrophe || u[k] == openParen {
-                let endTitle: UInt16 = u[k] == openParen ? closeParen : u[k]
-                k += 1
-                while k < n, scanBudget > 0, u[k] != endTitle {
-                    scanBudget -= 1
-                    k += (u[k] == backslash && k + 1 < n) ? 2 : 1
-                }
-                guard k < n, u[k] == endTitle else { return nil }
-                k += 1
-                while k < n, scanBudget > 0, u[k] == space || u[k] == tab { scanBudget -= 1; k += 1 }
+                return titleEnd(from: k)
             }
             return k < n && u[k] == closeParen ? k + 1 : nil
         }
