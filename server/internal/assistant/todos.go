@@ -1139,7 +1139,7 @@ func formatTodoWithSupervision(t Todo, supervision *Supervision) Todo {
 	out.Agents = todolist.OrderAgents(t.Agents, func(a TodoAgent) bool { return a.DismissedAt != nil },
 		func(a TodoAgent) time.Time { return a.LinkedAt }, func(a TodoAgent) *time.Time { return a.ReleasedAt })
 	out.Supervision = supervision
-	if out.Supervision != nil && !progressActive(out.Supervision.Progress, out.Agents) {
+	if out.DoneAt == nil && out.Supervision != nil && !progressActive(out.Supervision.Progress, out.Agents) {
 		out.Supervision.Progress = nil
 	}
 	if out.Supervision != nil && out.Supervision.State == reviewNeedsUser && triageReviewState(out) != reviewNeedsUser {
@@ -1149,7 +1149,9 @@ func formatTodoWithSupervision(t Todo, supervision *Supervision) Todo {
 	return out
 }
 
-func activeTodoAgent(a TodoAgent) (string, string, bool) { return a.MachineID, a.SessionID, a.active() && a.StartError == "" }
+func activeTodoAgent(a TodoAgent) (string, string, bool) {
+	return a.MachineID, a.SessionID, a.active() && a.StartError == ""
+}
 func progressActive(p *TaskProgress, agents []TodoAgent) bool {
 	return p == nil || projection.ProgressActiveForAgents(p.machine, p.session, agents, activeTodoAgent)
 }
@@ -2690,9 +2692,8 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 		if leavesSomeday {
 			target.SomedayUntil = nil
 		}
-		if target.Supervision != nil && target.Supervision.Progress != nil &&
-			projection.ShouldClearProgressOnLink(target.Supervision.Progress.machine, target.Supervision.Progress.session,
-				target.Supervision.Progress.Kind, upReportDone, mid, sid, source == sourceSpawned, target.Agents, activeTodoAgent) {
+		if sv := target.Supervision; sv != nil && sv.Progress != nil && projection.ShouldClearProgressOnLink(sv.Progress.machine,
+			sv.Progress.session, sv.Progress.Kind, upReportDone, mid, sid, source == sourceSpawned, target.Agents, activeTodoAgent) {
 			clearTodoProgress(target)
 		}
 		if target.DoneAt == nil { // as loadTodosLocked has it: only an open todo's agents work for it
