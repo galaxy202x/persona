@@ -343,7 +343,9 @@ struct AssistantHTMLCard: View {
         .fullScreenCover(item: $localFullscreen) { item in
             HTMLFullscreenCover(item: item) { localFullscreen = nil }
         }
-        .alert(alertTitle, isPresented: Binding(get: { actions.pending != nil }, set: { if !$0 { actions.decline() } }), presenting: actions.pending) { request in
+        // Alert dismissal writes its binding before running the selected action. Consent/cancellation
+        // is owned by the explicit buttons (and card lifecycle), never by that presentation write.
+        .alert(alertTitle, isPresented: Binding(get: { actions.pending != nil }, set: { _ in }), presenting: actions.pending) { request in
             Button(confirmTitle(request)) {
                 // Claim the confirmation before yielding: a second tap or an automatic dismissal cannot race it.
                 guard let expectedVersion = pendingVersion, expectedVersion == version,

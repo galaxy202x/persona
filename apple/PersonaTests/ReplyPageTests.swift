@@ -534,7 +534,99 @@ import PersonaWire
         ))
     }
 
-    @Test func fullscreenPresentationStaysHoistedAndRecoversInPlaceOnUnavailable() throws {
+    @Test func fullscreenOnUnavailableRecoversInPlaceWithoutDismissing() {
+        let presenter = HTMLFullscreenPresenter()
+        let pageID = ReplyPageCard.fullscreenID(itemID: "2#1", ref: "work|studio/s1/2#1")
+        presenter.open(.replyPage(id: pageID, title: "Latency by region", html: "<h1>Latency</h1>"))
+
+        var session = HTMLFullscreenSessionState()
+        let reply = HTMLCardRequest.reply("Choose B")
+        session.receive(reply, bridgeEnabled: true, answered: false, version: 1)
+        #expect(session.actions.pending == reply && session.pendingVersion == 1)
+
+        // WebKit content-process termination keeps the fullscreen cover open, enters unavailable state,
+        // clears any pending confirmation, and ignores further bridge messages until retry.
+        session.markUnavailable()
+        #expect(presenter.isShowing(pageID))
+        #expect(session.unavailable)
+        #expect(session.actions.pending == nil && session.pendingVersion == nil)
+        session.receive(reply, bridgeEnabled: true, answered: false, version: 1)
+        #expect(session.actions.pending == nil)
+
+        // Tapping Retry clears unavailable state, increments reloadAttempt to recreate SandboxedHTMLView,
+        // keeps the cover presented, and restores bridge request handling.
+        session.retry()
+        #expect(presenter.isShowing(pageID))
+        #expect(!session.unavailable && session.reloadAttempt == 1)
+        session.receive(reply, bridgeEnabled: true, answered: false, version: 1)
+        #expect(session.actions.pending == reply && session.pendingVersion == 1)
+
+        // Repeated termination + retry continues incrementing reloadAttempt without dismissing.
+        session.markUnavailable()
+        session.retry()
+        #expect(presenter.isShowing(pageID) && !session.unavailable && session.reloadAttempt == 2)
+    }
+
+    @Test func fullscreenConfirmationApprovesAndExecutesAcceptWithoutBeingSwallowed() async throws {
+        var replied: [String] = []
+        var opened: [URL] = []
+        var confirmed: [(HTMLCardRequest, Int64)] = []
+        let card = HTMLFullscreenItem.AssistantCard(
+            title: "Decision", html: "<p>pick</p>", version: 3, answered: false,
+            bridgeEnabled: true, isStreaming: false,
+            onReply: { text in replied.append(text); return true },
+            onOpen: { url in opened.append(url) },
+            onConfirmedRequest: nil
+        )
+
+        var session = HTMLFullscreenSessionState()
+        let reply = HTMLCardRequest.reply("Choose B")
+        session.receive(reply, bridgeEnabled: card.bridgeEnabled, answered: card.answered, version: card.version)
+        #expect(session.actions.pending == reply && session.pendingVersion == 3)
+
+        // Stale version refuses approval without consuming pending state prematurely.
+        #expect(session.claimApproval(for: reply, currentVersion: 4, answered: false) == nil)
+        #expect(session.actions.pending == reply)
+
+        // Approving on matching version claims the request and executes the card callback.
+        let claimedVersion = try #require(session.claimApproval(for: reply, currentVersion: 3, answered: false))
+        #expect(claimedVersion == 3 && session.actions.pending == nil && session.pendingVersion == nil)
+        let replyOK = await card.perform(reply, version: claimedVersion)
+        session.complete(reply, success: replyOK)
+        #expect(replyOK && replied == ["Choose B"])
+        #expect(session.actions.consumed)
+
+        // A second reply is rejected once consumed, while open links still confirm and execute.
+        session.receive(reply, bridgeEnabled: true, answered: false, version: 3)
+        #expect(session.actions.pending == nil)
+        let targetURL = try #require(URL(string: "https://example.com/report"))
+        let openReq = HTMLCardRequest.open(targetURL)
+        session.receive(openReq, bridgeEnabled: true, answered: false, version: 3)
+        let openVersion = try #require(session.claimApproval(for: openReq, currentVersion: 3, answered: false))
+        let openOK = await card.perform(openReq, version: openVersion)
+        session.complete(openReq, success: openOK)
+        #expect(openOK && opened == [targetURL])
+
+        // Explicit cancel declines and mutes until retry; onConfirmedRequest takes precedence when set.
+        session.receive(openReq, bridgeEnabled: true, answered: false, version: 3)
+        session.decline()
+        #expect(session.actions.pending == nil && session.pendingVersion == nil && session.actions.muted)
+        session.receive(openReq, bridgeEnabled: true, answered: false, version: 3)
+        #expect(session.actions.pending == nil)
+        session.retry()
+        let bridgedCard = HTMLFullscreenItem.AssistantCard(
+            title: "Decision", html: "<p>pick</p>", version: 5, answered: false,
+            bridgeEnabled: true, isStreaming: false,
+            onReply: { _ in false }, onOpen: { _ in },
+            onConfirmedRequest: { req, ver in confirmed.append((req, ver)); return true }
+        )
+        session.receive(openReq, bridgeEnabled: true, answered: false, version: 5)
+        let bridgedVersion = try #require(session.claimApproval(for: openReq, currentVersion: 5, answered: false))
+        #expect(await bridgedCard.perform(openReq, version: bridgedVersion))
+        #expect(confirmed.count == 1 && confirmed[0].0 == openReq && confirmed[0].1 == 5)
+    }
+
+    @Test func fullscreenHostAndAlertBindingContractsStayIntact() throws {
         let apple = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let chat = try String(contentsOf: apple.appending(path: "Persona/Views/Chat/ChatView.swift"), encoding: .utf8)
         let replyPage = try String(contentsOf: apple.appending(path: "Persona/Views/Chat/ReplyPageCard.swift"), encoding: .utf8)
@@ -546,6 +638,8 @@ import PersonaWire
         #expect(replyPage.contains("fullscreenPresenter.open(target)"))
         #expect(!replyPage.contains("expanded = false"))
         #expect(htmlCard.contains("fullscreenPresenter.open(target)"))
+        #expect(host.contains("set: { _ in }") && !host.contains("if !$0 { actions.decline() }"))
+        #expect(htmlCard.contains("set: { _ in }") && !htmlCard.contains("if !$0 { actions.decline() }"))
         #expect(host.contains("\"reply-page-close\"") && host.contains("\"reply-page-retry\""))
         #expect(host.contains("\"html-card-fullscreen\"") && host.contains("\"html-card-fullscreen-close\""))
     }
