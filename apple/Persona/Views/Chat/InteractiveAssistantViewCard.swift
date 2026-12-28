@@ -69,6 +69,7 @@ struct InteractiveAssistantViewCard: View {
     }
     private var htmlRenderingContext: AssistantHTMLRenderingContext {
         AssistantHTMLRenderingContext(
+            cardID: location.key,
             version: model.version,
             fallback: model.root.fallback,
             answered: model.record != nil || model.attempt != nil,
@@ -257,6 +258,7 @@ struct InteractiveAssistantViewCard: View {
                         .environment(\.pluginUICompact, false)
                         .environment(\.extensionV14Runtime, model.v14Runtime)
                         .environment(\.assistantHTMLRendering, htmlRenderingContext)
+                        .environment(\.htmlFullscreenPresenter, nil)
                         .padding(Theme.Space.page)
                 }
                 .navigationTitle(model.view.title ?? "")

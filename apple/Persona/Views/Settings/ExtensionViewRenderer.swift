@@ -459,7 +459,12 @@ struct ExtensionItemRow: View {
                     onConfirmedRequest: { request, version in
                         guard let key = html.key else { return false }
                         return await context.onRequest(request, key, version)
-                    })
+                    },
+                    presentationID: AssistantHTMLCard.fullscreenID(
+                        cardID: context.cardID,
+                        componentKey: html.key,
+                        location: itemLocation
+                    ))
             }
         // UI version 6's tiles (`ExtensionTiles.swift`): on the page's background, as wide as the sections.
         case .grid(let g):

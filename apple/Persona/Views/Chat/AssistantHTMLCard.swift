@@ -207,6 +207,8 @@ struct AssistantHTMLCard: View {
     /// Phase 3: True while HTML is streaming incrementally (routes through throttled `morphdom`).
     var isStreaming = false
     var onConfirmedRequest: ((HTMLCardRequest, Int64) async -> Bool)? = nil
+    /// Stable identity for hoisted fullscreen presentation so streaming list rebuilds keep the card paired with its cover.
+    var presentationID: String? = nil
 
     @Environment(\.scenePhase) private var phase
     @Environment(\.tabIsActive) private var tabActive
@@ -214,6 +216,7 @@ struct AssistantHTMLCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Drawn for Full Page (#1609): a web view draws nothing off screen, so the card is its title and its words.
     @Environment(\.fullPageExport) private var exporting
+    @Environment(\.htmlFullscreenPresenter) private var fullscreenPresenter
     @State private var onScreen = false
     @State private var stopped = false
     @State private var running = false
@@ -222,13 +225,27 @@ struct AssistantHTMLCard: View {
     @State private var executionOwner = UUID()
     @State private var measuredHeight: CGFloat? = nil
     @State private var compactExpanded = false
-    @State private var fullscreenPresented = false
+    @State private var localFullscreen: HTMLFullscreenItem?
 
+    private var fullscreenID: String { presentationID ?? "html-card:\(executionOwner.uuidString)" }
+    private var isFullscreen: Bool {
+        if let fullscreenPresenter { return fullscreenPresenter.isShowing(fullscreenID) }
+        return localFullscreen != nil
+    }
     private var eligible: Bool {
-        density != .textOnly
-            && (density != .compact || compactExpanded || fullscreenPresented)
-            && enabled && !exporting && (onScreen || fullscreenPresented) && tabActive && phase == .active
-            && (running || (autoRun && !stopped))
+        Self.isInlineEligible(
+            density: density,
+            compactExpanded: compactExpanded,
+            enabled: enabled,
+            exporting: exporting,
+            fullscreen: isFullscreen,
+            onScreen: onScreen,
+            tabActive: tabActive,
+            sceneActive: phase == .active,
+            running: running,
+            autoRun: autoRun,
+            stopped: stopped
+        )
     }
     private var executing: Bool { eligible && HTMLExecutionBudget.shared.owners.contains(executionOwner) }
     private var themeTokens: HTMLThemeTokens { HTMLThemeTokens.current(for: colorScheme) }
@@ -241,6 +258,36 @@ struct AssistantHTMLCard: View {
     static let maxHeight = 640
     static let defaultHeight = 320
 
+    nonisolated static func fullscreenID(
+        cardID: String,
+        componentKey: String?,
+        location: ExtensionV14ItemLocation?
+    ) -> String? {
+        guard !cardID.isEmpty else { return nil }
+        if let componentKey, !componentKey.isEmpty { return "html-card:\(cardID):\(componentKey)" }
+        if let location { return "html-card:\(cardID):\(location.page):\(location.sectionIndex):\(location.itemIndex)" }
+        return "html-card:\(cardID)"
+    }
+
+    nonisolated static func isInlineEligible(
+        density: VisualAnswersDensity,
+        compactExpanded: Bool,
+        enabled: Bool,
+        exporting: Bool,
+        fullscreen: Bool,
+        onScreen: Bool,
+        tabActive: Bool,
+        sceneActive: Bool,
+        running: Bool,
+        autoRun: Bool,
+        stopped: Bool
+    ) -> Bool {
+        density != .textOnly
+            && (density != .compact || compactExpanded)
+            && enabled && !exporting && !fullscreen && onScreen && tabActive && sceneActive
+            && (running || (autoRun && !stopped))
+    }
+
     static func clampedHeight(_ h: Int?) -> CGFloat {
         CGFloat(min(max(h ?? defaultHeight, minHeight), maxHeight))
     }
@@ -251,7 +298,7 @@ struct AssistantHTMLCard: View {
     }
 
     var body: some View {
-        let isSeamlessFlush = seamless && executing && density != .textOnly && !(density == .compact && !compactExpanded)
+        let isSeamlessFlush = seamless && (executing || isFullscreen) && density != .textOnly && !(density == .compact && !compactExpanded)
         Group {
             if density == .textOnly {
                 textOnlyView
@@ -278,11 +325,23 @@ struct AssistantHTMLCard: View {
             onScreen = false; running = false; actions.dismiss(); pendingVersion = nil
             HTMLExecutionBudget.shared.release(executionOwner)
         }
-        .onChange(of: answered) { _, answered in if answered { actions.dismiss() } }
-        .onChange(of: html) { _, _ in actions.dismiss(); pendingVersion = nil }
-        .onChange(of: version) { _, _ in actions.dismiss(); pendingVersion = nil; measuredHeight = nil }
-        .fullScreenCover(isPresented: $fullscreenPresented) {
-            fullscreenModal
+        .onChange(of: answered) { _, answered in
+            if answered { actions.dismiss() }
+            syncFullscreenIfOpen()
+        }
+        .onChange(of: html) { _, _ in
+            actions.dismiss(); pendingVersion = nil
+            syncFullscreenIfOpen()
+        }
+        .onChange(of: version) { _, _ in
+            actions.dismiss(); pendingVersion = nil; measuredHeight = nil
+            syncFullscreenIfOpen()
+        }
+        .onChange(of: isStreaming) { _, _ in syncFullscreenIfOpen() }
+        .onChange(of: title) { _, _ in syncFullscreenIfOpen() }
+        .onChange(of: bridgeEnabled) { _, _ in syncFullscreenIfOpen() }
+        .fullScreenCover(item: $localFullscreen) { item in
+            HTMLFullscreenCover(item: item) { localFullscreen = nil }
         }
         .alert(alertTitle, isPresented: Binding(get: { actions.pending != nil }, set: { if !$0 { actions.decline() } }), presenting: actions.pending) { request in
             Button(confirmTitle(request)) {
@@ -309,7 +368,7 @@ struct AssistantHTMLCard: View {
                 }
                 Spacer(minLength: Theme.Space.s)
                 if executing {
-                    Button { fullscreenPresented = true } label: { ThemedIcon(Theme.Icon.expandMessage) }
+                    Button { presentFullscreen() } label: { ThemedIcon(Theme.Icon.expandMessage) }
                         .themedButton()
                         .accessibilityLabel(String(localized: "Expand"))
                         .accessibilityIdentifier("html-card-expand")
@@ -321,11 +380,14 @@ struct AssistantHTMLCard: View {
             }
             if executing {
                 Text("Page drawn by the assistant · Sandboxed").font(Theme.Font.caption).foregroundStyle(.secondary)
-                sandboxWebView(presentation: .inline)
+                inlineWebView
                     .frame(height: effectiveInlineHeight)
                     .animation(reduceMotion ? nil : Theme.Motion.layout, value: effectiveInlineHeight)
                     .clipShape(.rect(cornerRadius: Theme.Radius.control, style: .continuous))
                     .accessibilityIdentifier("html-card-page")
+            } else if isFullscreen {
+                Text("Page drawn by the assistant · Sandboxed").font(Theme.Font.caption).foregroundStyle(.secondary)
+                Color.clear.frame(height: effectiveInlineHeight)
             } else {
                 idle
             }
@@ -338,11 +400,21 @@ struct AssistantHTMLCard: View {
         Group {
             if executing {
                 VStack(alignment: .trailing, spacing: Theme.Space.flush) {
-                    sandboxWebView(presentation: .inline)
+                    inlineWebView
                         .frame(height: effectiveInlineHeight)
                         .animation(reduceMotion ? nil : Theme.Motion.layout, value: effectiveInlineHeight)
                         .clipShape(.rect(cornerRadius: EditorialV35.cardRadius, style: .continuous))
                         .accessibilityIdentifier("html-card-page")
+                    seamlessControlsOverlay
+                        .padding(.horizontal, EditorialV35.cardPadding)
+                        .padding(.bottom, Theme.Space.m)
+                        .padding(.top, Theme.Space.xs)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("html-card-seamless")
+            } else if isFullscreen {
+                VStack(alignment: .trailing, spacing: Theme.Space.flush) {
+                    Color.clear.frame(height: effectiveInlineHeight)
                     seamlessControlsOverlay
                         .padding(.horizontal, EditorialV35.cardPadding)
                         .padding(.bottom, Theme.Space.m)
@@ -372,7 +444,7 @@ struct AssistantHTMLCard: View {
                 .foregroundStyle(EditorialV35.ink3)
                 .lineLimit(1)
             Spacer(minLength: Theme.Space.s)
-            Button { fullscreenPresented = true } label: {
+            Button { presentFullscreen() } label: {
                 ThemedIcon(Theme.Icon.expandMessage)
                     .font(Theme.Font.labelStrong)
                     .foregroundStyle(EditorialV35.ink2)
@@ -429,7 +501,7 @@ struct AssistantHTMLCard: View {
                 if seamless {
                     Button {
                         compactExpanded = true
-                        if displayMode.iosPresentationMode == .fullscreen { fullscreenPresented = true }
+                        if displayMode.iosPresentationMode == .fullscreen { presentFullscreen() }
                     } label: {
                         Label(String(localized: "Expand"), systemImage: Theme.Icon.expandMessage)
                             .font(Theme.Font.captionStrong)
@@ -444,7 +516,7 @@ struct AssistantHTMLCard: View {
                 } else {
                     Button {
                         compactExpanded = true
-                        if displayMode.iosPresentationMode == .fullscreen { fullscreenPresented = true }
+                        if displayMode.iosPresentationMode == .fullscreen { presentFullscreen() }
                     } label: {
                         Label(String(localized: "Expand"), systemImage: Theme.Icon.expandMessage).lineLimit(1)
                     }
@@ -455,25 +527,56 @@ struct AssistantHTMLCard: View {
         }
     }
 
-    private var fullscreenModal: some View {
-        NavigationStack {
-            sandboxWebView(presentation: .fullscreen)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .ignoresSafeArea(edges: .bottom)
-                .navigationTitle(title ?? "")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    SheetClose(id: "html-card-fullscreen-close") { fullscreenPresented = false }
-                }
-        }
-        .accessibilityIdentifier("html-card-fullscreen")
+    private var fullscreenItem: HTMLFullscreenItem {
+        .assistantCard(
+            id: fullscreenID,
+            payload: .init(
+                title: title,
+                html: html,
+                version: version,
+                answered: answered || actions.consumed,
+                bridgeEnabled: bridgeEnabled,
+                isStreaming: isStreaming,
+                onReply: onReply,
+                onOpen: onOpen,
+                onConfirmedRequest: onConfirmedRequest
+            )
+        )
     }
 
-    private func sandboxWebView(presentation: AssistantCardDisplayMode) -> some View {
+    private func presentFullscreen() {
+        guard enabled, !exporting else { return }
+        let target = fullscreenItem
+        if let fullscreenPresenter {
+            fullscreenPresenter.open(target)
+        } else {
+            localFullscreen = target
+        }
+    }
+
+    private func dismissFullscreen() {
+        if let fullscreenPresenter {
+            fullscreenPresenter.close(id: fullscreenID)
+        } else {
+            localFullscreen = nil
+        }
+    }
+
+    private func syncFullscreenIfOpen() {
+        guard isFullscreen else { return }
+        let target = fullscreenItem
+        if let fullscreenPresenter {
+            fullscreenPresenter.updateIfShowing(target)
+        } else if localFullscreen?.id == target.id {
+            localFullscreen = target
+        }
+    }
+
+    private var inlineWebView: some View {
         SandboxedHTMLView(
             html: html,
             themeTokens: themeTokens,
-            displayMode: presentation,
+            displayMode: .inline,
             isStreaming: isStreaming,
             onRequest: { request in
                 guard executing, bridgeEnabled else { return }
@@ -481,7 +584,6 @@ struct AssistantHTMLCard: View {
                 if actions.pending == request, pendingVersion == nil { pendingVersion = version }
             },
             onResize: { nextHeight in
-                guard presentation == .inline else { return }
                 // Quantize and skip sub-2pt churn to prevent layout feedback loops (P7).
                 let quantized = nextHeight.rounded()
                 if let current = measuredHeight, abs(current - quantized) < 2 { return }
@@ -489,8 +591,8 @@ struct AssistantHTMLCard: View {
             },
             onDisplayMode: { requested in
                 switch requested.iosPresentationMode {
-                case .fullscreen: fullscreenPresented = true
-                case .inline, .sidePanel: fullscreenPresented = false
+                case .fullscreen: presentFullscreen()
+                case .inline, .sidePanel: dismissFullscreen()
                 }
             },
             onUnavailable: { stop() }
@@ -535,7 +637,7 @@ struct AssistantHTMLCard: View {
     private func stop() {
         running = false
         stopped = true
-        fullscreenPresented = false
+        dismissFullscreen()
         actions.dismiss()
     }
 

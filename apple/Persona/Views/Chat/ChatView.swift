@@ -72,6 +72,9 @@ struct ChatView: View {
     /// The terminal a card's View Terminal brought up (this chat's or another session's card over the composer): held here,
     /// so a card that is withdrawn or made again under it does not take it away (#38698).
     @State private var cardTerminal = CardTerminalPresenter()
+    /// Fullscreen HTML pages (`ReplyPageCard`) and cards (`AssistantHTMLCard`), held above the lazy list so streaming
+    /// rebuilds (`listBuild += 1`) and row eviction never dismiss an open cover.
+    @State private var htmlFullscreen = HTMLFullscreenPresenter()
     /// The terminal comes up to resume a stopped Agent at once (Resume in Terminal, #5521): it shows the resume's progress
     /// and connects as soon as the Agent is up.
     @State private var resumeOnOpen = false
@@ -823,6 +826,7 @@ struct ChatView: View {
             scratch.visibleLines.removeAll()
             visiblePlanCallID = nil
             editBranches.resetForSessionSwitch()
+            if htmlFullscreen.shown != nil { htmlFullscreen.close() }
             #if os(iOS)
             menu.clearCopyToast()
             #endif
@@ -862,6 +866,8 @@ struct ChatView: View {
             TerminalCover(key: key, switchTo: switchTo, resumeOnOpen: resumeOnOpen).presentationBackground(.clear)
         }
         .cardTerminalHost(cardTerminal)
+        .stackSegment()
+        .htmlFullscreenHost(htmlFullscreen)
         .stackSegment()
         .renameSessionAlert($renaming)
         // The presenters that each hold a binding to a session (rename, link to a todo, close, delete) got one more
@@ -942,6 +948,7 @@ struct ChatView: View {
         guard replySpeechContext != nil, style == .assistant, !backgroundActivity, key == model.assistantMain else { return nil }
         return link != nil || viewingImages != nil || file != nil || openedKnowledge != nil
             || hubSheet != nil || previewing || planOpen || showAssistantModel || readinessRoute != nil || showTodoDetail
+            || htmlFullscreen.shown != nil
     }
     #endif
 
@@ -7550,6 +7557,7 @@ struct ChatView: View {
             resumeOnOpen = false // as its own dismissal does
         }
         if cardTerminal.shown != nil { cardTerminal.close() }
+        if htmlFullscreen.shown != nil { htmlFullscreen.close() }
     }
 
     private func appeared() {

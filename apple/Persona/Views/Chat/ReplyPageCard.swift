@@ -83,6 +83,7 @@ struct ReplyPageCard: View, Equatable {
     @Environment(\.colorScheme) private var scheme
     /// Drawn for Full Page (#1609) the card is its title: a web view draws nothing off screen.
     @Environment(\.fullPageExport) private var exporting
+    @Environment(\.htmlFullscreenPresenter) private var fullscreenPresenter
     @State private var html: String?
     @State private var failure: Failure?
     @State private var height: CGFloat?
@@ -96,19 +97,51 @@ struct ReplyPageCard: View, Equatable {
     /// On screen for `dwell`, and since then not off it for `grace`.
     @State private var near = false
     @State private var gone = false
-    @State private var expanded = false
+    @State private var localFullscreen: HTMLFullscreenItem?
     @State private var owner = UUID()
 
     private var ref: String { item.visualization?.ref ?? "" }
+    private var fullscreenID: String { Self.fullscreenID(itemID: item.id, ref: ref) }
+    private var isExpanded: Bool {
+        if let fullscreenPresenter { return fullscreenPresenter.isShowing(fullscreenID) }
+        return localFullscreen != nil
+    }
     private var page: String? { html ?? ReplyPages.shared.page(ref) }
     private var shownHeight: CGFloat? { height ?? ReplyPages.shared.height(ref) }
     private var name: String { item.pageDisplayName }
     /// The page is there to run: one place of the few pages may take is asked for (`HTMLExecutionBudget`).
     private var wanted: Bool {
-        page != nil && failure == nil && near && !gone && !expanded && tabActive && phase != .background
-            && AssistantHTMLSafety.executionVerified && !exporting
+        Self.shouldRunInline(
+            hasPage: page != nil,
+            hasFailure: failure != nil,
+            near: near,
+            gone: gone,
+            expanded: isExpanded,
+            tabActive: tabActive,
+            inBackground: phase == .background,
+            executionVerified: AssistantHTMLSafety.executionVerified,
+            exporting: exporting
+        )
     }
     private var running: Bool { wanted && HTMLExecutionBudget.shared.owners.contains(owner) }
+
+    nonisolated static func fullscreenID(itemID: String, ref: String) -> String {
+        "reply-page:\(ref.isEmpty ? itemID : ref)"
+    }
+
+    nonisolated static func shouldRunInline(
+        hasPage: Bool,
+        hasFailure: Bool,
+        near: Bool,
+        gone: Bool,
+        expanded: Bool,
+        tabActive: Bool,
+        inBackground: Bool,
+        executionVerified: Bool,
+        exporting: Bool
+    ) -> Bool {
+        hasPage && !hasFailure && near && !gone && !expanded && tabActive && !inBackground && executionVerified && !exporting
+    }
 
     var body: some View {
         #if DEBUG || PERF_SIGNPOST
@@ -119,7 +152,9 @@ struct ReplyPageCard: View, Equatable {
             .messageLongPress(id: item.id) { liftPreview }
             .messageActionBar(id: item.id, text: item.pageLabel, isUser: false, date: item.ts,
                               starItem: item, showsStar: false, showsShortcuts: showsShortcuts)
-            .fullScreenCover(isPresented: $expanded) { fullScreen }
+            .fullScreenCover(item: $localFullscreen) { item in
+                HTMLFullscreenCover(item: item) { localFullscreen = nil }
+            }
     }
 
     private var card: some View {
@@ -231,7 +266,7 @@ struct ReplyPageCard: View, Equatable {
     private var drawing: some View {
         ZStack(alignment: .top) {
             if let page, running {
-                sandbox(page, fills: false)
+                sandbox(page)
                     .frame(height: shownHeight ?? CGFloat(AssistantHTMLCard.maxHeight))
                     .opacity(shownHeight == nil ? 0 : 1)
             }
@@ -242,29 +277,24 @@ struct ReplyPageCard: View, Equatable {
         .padding(.bottom, shownHeight == nil ? Theme.Space.flush : Theme.Space.m)
     }
 
-    private func sandbox(_ page: String, fills: Bool) -> some View {
-        SandboxedHTMLView(html: page, themeTokens: HTMLThemeTokens.current(for: scheme), displayMode: fills ? .fullscreen : .inline, standards: true,
+    private func sandbox(_ page: String) -> some View {
+        SandboxedHTMLView(html: page, themeTokens: HTMLThemeTokens.current(for: scheme), displayMode: .inline, standards: true,
                           onRequest: { _ in }, // it may ask to answer or to open a link: a reply's page never does either
-                          onResize: { if !fills { drew($0) } },
-                          onUnavailable: { failure = Failure(); expanded = false },
-                          onStart: { if !fills { start() } })
+                          onResize: { drew($0) },
+                          onUnavailable: { failure = Failure() },
+                          onStart: { start() })
             .id(scheme) // its script may have drawn with the other theme's colors: it starts again
     }
 
-    private var fullScreen: some View {
-        NavigationStack {
-            Group { if let page { sandbox(page, fills: true) } }
-                .padding(.horizontal, Theme.Space.l)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(EditorialV35.card) // the page's own surface, to the edges
-                .ignoresSafeArea(edges: .bottom)
-                .navigationTitle(name)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { SheetClose(id: "reply-page-close") { expanded = false } }
+    private func expand() {
+        guard let page else { return }
+        let target = HTMLFullscreenItem.replyPage(id: fullscreenID, title: name, html: page)
+        if let fullscreenPresenter {
+            fullscreenPresenter.open(target)
+        } else {
+            localFullscreen = target
         }
     }
-
-    private func expand() { expanded = true }
 
     private func retry() {
         failure = nil

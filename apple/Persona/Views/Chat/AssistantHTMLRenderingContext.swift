@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Assistant-only execution context. Extension pages never receive this environment and do not run HTML.
 struct AssistantHTMLRenderingContext {
+    var cardID: String = ""
     var version: Int64
     var fallback: String?
     var answered: Bool

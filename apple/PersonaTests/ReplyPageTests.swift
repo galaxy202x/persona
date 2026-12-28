@@ -431,4 +431,122 @@ import PersonaWire
         #expect(ChatView.pickMark(earlyLine))
         #expect(PickQuestions.map(mixedBlocks)[words.id] == [asked.id])
     }
+
+    // MARK: Hoisted fullscreen presentation
+
+    @Test func hoistedReplyPageFullscreenSurvivesRowRebuildAndReleasesInlineBudget() {
+        let presenter = HTMLFullscreenPresenter()
+        let pageID = ReplyPageCard.fullscreenID(itemID: "2#1", ref: "work|studio/s1/2#1")
+        let otherID = ReplyPageCard.fullscreenID(itemID: "3#1", ref: "work|studio/s1/3#1")
+        #expect(ReplyPageCard.fullscreenID(itemID: "4#1", ref: "") == "reply-page:4#1")
+        #expect(presenter.shown == nil && presenter.activeID == nil && !presenter.isShowing(pageID))
+
+        // Inline execution is allowed before opening fullscreen.
+        #expect(ReplyPageCard.shouldRunInline(
+            hasPage: true, hasFailure: false, near: true, gone: false,
+            expanded: presenter.isShowing(pageID), tabActive: true, inBackground: false,
+            executionVerified: true, exporting: false
+        ))
+
+        presenter.open(.replyPage(id: pageID, title: "Latency by region", html: "<h1>Latency</h1>"))
+        #expect(presenter.activeID == pageID)
+        #expect(presenter.isShowing(pageID))
+        #expect(!presenter.isShowing(otherID))
+
+        // A rebuilt row after `listBuild += 1` computes the same deterministic ID and yields its inline budget slot.
+        let rebuiltID = ReplyPageCard.fullscreenID(itemID: "2#1", ref: "work|studio/s1/2#1")
+        #expect(rebuiltID == pageID)
+        #expect(!ReplyPageCard.shouldRunInline(
+            hasPage: true, hasFailure: false, near: true, gone: false,
+            expanded: presenter.isShowing(rebuiltID), tabActive: true, inBackground: false,
+            executionVerified: true, exporting: false
+        ))
+
+        // Closing another card ID must not dismiss the active fullscreen page.
+        presenter.close(id: otherID)
+        #expect(presenter.isShowing(pageID))
+
+        // SwiftUI interactive dismissal sets `shown = nil`, clearing `activeID` so inline execution can resume.
+        presenter.shown = nil
+        #expect(presenter.activeID == nil && !presenter.isShowing(pageID))
+        #expect(ReplyPageCard.shouldRunInline(
+            hasPage: true, hasFailure: false, near: true, gone: false,
+            expanded: presenter.isShowing(rebuiltID), tabActive: true, inBackground: false,
+            executionVerified: true, exporting: false
+        ))
+    }
+
+    @Test func hoistedAssistantHTMLCardFullscreenTracksStableIDAndUpdatesInPlace() throws {
+        let loc = ExtensionV14ItemLocation(page: "", sectionIndex: 0, itemIndex: 1)
+        let keyedID = try #require(AssistantHTMLCard.fullscreenID(cardID: "card-1", componentKey: "chart", location: loc))
+        let positionalID = try #require(AssistantHTMLCard.fullscreenID(cardID: "card-1", componentKey: nil, location: loc))
+        #expect(keyedID == "html-card:card-1:chart")
+        #expect(positionalID == "html-card:card-1::0:1")
+        #expect(AssistantHTMLCard.fullscreenID(cardID: "", componentKey: "chart", location: loc) == nil)
+
+        let presenter = HTMLFullscreenPresenter()
+        let initial = HTMLFullscreenItem.assistantCard(
+            id: keyedID,
+            payload: .init(
+                title: "Metrics", html: "<p>v1</p>", version: 1, answered: false,
+                bridgeEnabled: true, isStreaming: true,
+                onReply: { _ in false }, onOpen: { _ in }, onConfirmedRequest: nil
+            )
+        )
+        presenter.open(initial)
+        #expect(presenter.isShowing(keyedID))
+
+        // Inline card must pause and release its HTMLExecutionBudget slot while fullscreen is open.
+        #expect(!AssistantHTMLCard.isInlineEligible(
+            density: .auto, compactExpanded: false, enabled: true, exporting: false,
+            fullscreen: presenter.isShowing(keyedID), onScreen: true, tabActive: true,
+            sceneActive: true, running: false, autoRun: true, stopped: false
+        ))
+
+        // Streaming HTML update keeps the same cover identity while updating the presented payload.
+        let updated = HTMLFullscreenItem.assistantCard(
+            id: keyedID,
+            payload: .init(
+                title: "Metrics", html: "<p>v2</p>", version: 2, answered: true,
+                bridgeEnabled: true, isStreaming: false,
+                onReply: { _ in false }, onOpen: { _ in }, onConfirmedRequest: nil
+            )
+        )
+        presenter.updateIfShowing(updated)
+        if case .assistantCard(let shownCard)? = presenter.shown?.kind {
+            #expect(shownCard.html == "<p>v2</p>" && shownCard.version == 2 && shownCard.answered && !shownCard.isStreaming)
+        } else {
+            Issue.record("expected updated assistantCard fullscreen payload")
+        }
+        #expect(presenter.activeID == keyedID)
+
+        // Updating a non-active card ID is ignored.
+        presenter.updateIfShowing(.replyPage(id: positionalID, title: "Other", html: "<p>other</p>"))
+        #expect(presenter.activeID == keyedID)
+
+        // Closing restores inline eligibility.
+        presenter.close(id: keyedID)
+        #expect(presenter.shown == nil && presenter.activeID == nil)
+        #expect(AssistantHTMLCard.isInlineEligible(
+            density: .auto, compactExpanded: false, enabled: true, exporting: false,
+            fullscreen: presenter.isShowing(keyedID), onScreen: true, tabActive: true,
+            sceneActive: true, running: false, autoRun: true, stopped: false
+        ))
+    }
+
+    @Test func fullscreenPresentationStaysHoistedAndRecoversInPlaceOnUnavailable() throws {
+        let apple = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let chat = try String(contentsOf: apple.appending(path: "Persona/Views/Chat/ChatView.swift"), encoding: .utf8)
+        let replyPage = try String(contentsOf: apple.appending(path: "Persona/Views/Chat/ReplyPageCard.swift"), encoding: .utf8)
+        let htmlCard = try String(contentsOf: apple.appending(path: "Persona/Views/Chat/AssistantHTMLCard.swift"), encoding: .utf8)
+        let host = try String(contentsOf: apple.appending(path: "Persona/Views/Chat/HTMLFullscreenPresenter.swift"), encoding: .utf8)
+
+        #expect(chat.contains(".htmlFullscreenHost(htmlFullscreen)"))
+        #expect(chat.contains("if htmlFullscreen.shown != nil { htmlFullscreen.close() }"))
+        #expect(replyPage.contains("fullscreenPresenter.open(target)"))
+        #expect(!replyPage.contains("expanded = false"))
+        #expect(htmlCard.contains("fullscreenPresenter.open(target)"))
+        #expect(host.contains("\"reply-page-close\"") && host.contains("\"reply-page-retry\""))
+        #expect(host.contains("\"html-card-fullscreen\"") && host.contains("\"html-card-fullscreen-close\""))
+    }
 }
