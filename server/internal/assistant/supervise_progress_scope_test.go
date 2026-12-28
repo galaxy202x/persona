@@ -253,7 +253,7 @@ func TestSupervisionProgressClearedOnSpaceUnlink(t *testing.T) {
 		}
 	})
 
-	t.Run("unlink_space_keeps_progress_for_kept_manual_link", func(t *testing.T) {
+	t.Run("unlink_space_clears_progress_for_kept_dismissed_link", func(t *testing.T) {
 		e := newTodoEnv(t, nil)
 		td := e.create("Kept space link task")
 		if err := e.s.superviseTodo(ctx, td.ID, "conv1", []string{"tests pass"}, 30); err != nil {
@@ -272,14 +272,47 @@ func TestSupervisionProgressClearedOnSpaceUnlink(t *testing.T) {
 			t.Fatalf("unlinkTodoSpace: %v", err)
 		}
 		cur, ok := e.s.todoNow(td.ID)
-		if !ok || len(cur.Agents) != 1 || cur.Agents[0].Source != "manual" {
-			t.Fatalf("expected space link in assistant space to be kept as manual: ok=%v agents=%+v", ok, cur.Agents)
+		if !ok || len(cur.Agents) != 1 || cur.Agents[0].Source != "manual" || cur.Agents[0].ReleasedAt == nil || cur.Agents[0].DismissedAt == nil {
+			t.Fatalf("expected space link in assistant space to be kept as released/dismissed manual link: ok=%v agents=%+v", ok, cur.Agents)
 		}
-		if cur.Supervision == nil || cur.Supervision.Progress == nil || cur.Supervision.Progress.Text != "Working in kept space" {
-			t.Fatalf("unlinkTodoSpace cleared progress of agent kept as manual: %+v", cur.Supervision)
+		if cur.Supervision == nil || cur.Supervision.Progress != nil {
+			t.Fatalf("unlinkTodoSpace kept stale progress of kept dismissed space link: %+v", cur.Supervision)
 		}
-		if got := e.get(td.ID); got == nil || got.Supervision == nil || got.Supervision.Progress == nil || got.Supervision.Progress.Text != "Working in kept space" {
-			t.Fatalf("GET todos lost progress of agent kept as manual: %+v", got)
+		if got := e.get(td.ID); got == nil || got.Supervision == nil || got.Supervision.Progress != nil {
+			t.Fatalf("GET todos still exposed stale progress of kept dismissed space link: %+v", got)
+		}
+	})
+
+	t.Run("unlink_space_keeps_progress_for_active_manual_agent", func(t *testing.T) {
+		e := newTodoEnv(t, nil)
+		td := e.create("Mixed space and manual task")
+		if err := e.s.superviseTodo(ctx, td.ID, "conv1", []string{"tests pass"}, 30); err != nil {
+			t.Fatalf("superviseTodo: %v", err)
+		}
+		if _, err := e.s.linkTodoSpace(ctx, td.ID, "box", "dev"); err != nil {
+			t.Fatalf("linkTodoSpace: %v", err)
+		}
+		if err := e.s.linkTodoAgentWithSource(ctx, td.ID, "box", "s1", "Space worker", "/code", "claude", "", "space", spaceKey("box", "dev")); err != nil {
+			t.Fatalf("link space agent: %v", err)
+		}
+		if err := e.s.linkTodoAgent(ctx, td.ID, "box", "s2", "Manual worker", "/code", "claude"); err != nil {
+			t.Fatalf("link manual agent: %v", err)
+		}
+		if !e.s.noteProgress(ctx, td.ID, TaskProgress{Kind: upReportProgress, Text: "Working on manual s2", At: now, machine: "box", session: "s2"}) {
+			t.Fatal("noteProgress returned false")
+		}
+		if err := e.s.unlinkTodoSpace(ctx, td.ID, "box", "dev"); err != nil {
+			t.Fatalf("unlinkTodoSpace: %v", err)
+		}
+		cur, ok := e.s.todoNow(td.ID)
+		if !ok || len(cur.Agents) != 1 || cur.Agents[0].SessionID != "s2" || cur.Agents[0].Source != "manual" || !cur.Agents[0].active() {
+			t.Fatalf("expected active manual agent s2 to remain linked: ok=%v agents=%+v", ok, cur.Agents)
+		}
+		if cur.Supervision == nil || cur.Supervision.Progress == nil || cur.Supervision.Progress.Text != "Working on manual s2" {
+			t.Fatalf("unlinkTodoSpace cleared progress of active manual agent s2: %+v", cur.Supervision)
+		}
+		if got := e.get(td.ID); got == nil || got.Supervision == nil || got.Supervision.Progress == nil || got.Supervision.Progress.Text != "Working on manual s2" {
+			t.Fatalf("GET todos lost progress of active manual agent s2: %+v", got)
 		}
 	})
 }
