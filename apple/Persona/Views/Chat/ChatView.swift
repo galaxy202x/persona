@@ -826,7 +826,7 @@ struct ChatView: View {
             scratch.visibleLines.removeAll()
             visiblePlanCallID = nil
             editBranches.resetForSessionSwitch()
-            if htmlFullscreen.shown != nil { htmlFullscreen.close() }
+            htmlFullscreen.reset()
             #if os(iOS)
             menu.clearCopyToast()
             #endif

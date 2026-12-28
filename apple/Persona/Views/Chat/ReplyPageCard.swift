@@ -97,15 +97,13 @@ struct ReplyPageCard: View, Equatable {
     /// On screen for `dwell`, and since then not off it for `grace`.
     @State private var near = false
     @State private var gone = false
-    @State private var localFullscreen: HTMLFullscreenItem?
+    @State private var localPresenter = HTMLFullscreenPresenter()
     @State private var owner = UUID()
 
     private var ref: String { item.visualization?.ref ?? "" }
     private var fullscreenID: String { Self.fullscreenID(itemID: item.id, ref: ref) }
-    private var isExpanded: Bool {
-        if let fullscreenPresenter { return fullscreenPresenter.isShowing(fullscreenID) }
-        return localFullscreen != nil
-    }
+    private var activePresenter: HTMLFullscreenPresenter { fullscreenPresenter ?? localPresenter }
+    private var isExpanded: Bool { activePresenter.isShowing(fullscreenID) }
     private var page: String? { html ?? ReplyPages.shared.page(ref) }
     private var shownHeight: CGFloat? { height ?? ReplyPages.shared.height(ref) }
     private var name: String { item.pageDisplayName }
@@ -152,9 +150,7 @@ struct ReplyPageCard: View, Equatable {
             .messageLongPress(id: item.id) { liftPreview }
             .messageActionBar(id: item.id, text: item.pageLabel, isUser: false, date: item.ts,
                               starItem: item, showsStar: false, showsShortcuts: showsShortcuts)
-            .fullScreenCover(item: $localFullscreen) { item in
-                HTMLFullscreenCover(item: item) { localFullscreen = nil }
-            }
+            .htmlFullscreenFallback(localPresenter)
     }
 
     private var card: some View {
@@ -288,12 +284,7 @@ struct ReplyPageCard: View, Equatable {
 
     private func expand() {
         guard let page else { return }
-        let target = HTMLFullscreenItem.replyPage(id: fullscreenID, title: name, html: page)
-        if let fullscreenPresenter {
-            fullscreenPresenter.open(target)
-        } else {
-            localFullscreen = target
-        }
+        activePresenter.open(.replyPage(id: fullscreenID, title: name, html: page))
     }
 
     private func retry() {

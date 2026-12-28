@@ -18,24 +18,19 @@ struct HTMLFullscreenItem: Identifiable {
         var onReply: (String) async -> Bool
         var onOpen: (URL) -> Void
         var onConfirmedRequest: ((HTMLCardRequest, Int64) async -> Bool)?
+        var onCompleted: ((HTMLCardRequest, Bool) -> Void)? = nil
 
         func hasSameContent(as other: Self) -> Bool {
-            title == other.title
-                && html == other.html
-                && version == other.version
-                && answered == other.answered
-                && bridgeEnabled == other.bridgeEnabled
+            title == other.title && html == other.html && version == other.version
+                && answered == other.answered && bridgeEnabled == other.bridgeEnabled
                 && isStreaming == other.isStreaming
         }
 
         func perform(_ request: HTMLCardRequest, version: Int64) async -> Bool {
             if let onConfirmedRequest { return await onConfirmedRequest(request, version) }
             switch request {
-            case .open(let url):
-                onOpen(url)
-                return true
-            case .reply(let text):
-                return await onReply(text)
+            case .open(let url): onOpen(url); return true
+            case .reply(let text): return await onReply(text)
             }
         }
     }
@@ -66,25 +61,18 @@ struct HTMLFullscreenItem: Identifiable {
     }
 }
 
-/// Pure state for an open fullscreen HTML cover: in-place WebKit process recovery (`onUnavailable` -> Retry) and
-/// bridge confirmation gating (`receive` -> `claimApproval` / `decline`).
+/// Pure per-cover state: in-place WebKit process recovery (`onUnavailable` -> Retry) and bridge confirmation gating.
 nonisolated struct HTMLFullscreenSessionState: Equatable, Sendable {
     private(set) var unavailable = false
     private(set) var reloadAttempt = 0
     private(set) var actions = HTMLCardActions()
     private(set) var pendingVersion: Int64?
 
-    mutating func markUnavailable() {
-        unavailable = true
-        actions.dismiss()
-        pendingVersion = nil
-    }
-
-    mutating func retry() {
-        unavailable = false
-        actions.restart()
-        reloadAttempt += 1
-    }
+    mutating func markUnavailable() { unavailable = true; actions.dismiss(); pendingVersion = nil }
+    mutating func retry() { unavailable = false; actions.restart(); reloadAttempt += 1 }
+    mutating func complete(_ request: HTMLCardRequest, success: Bool) { actions.complete(request, success: success) }
+    mutating func decline() { actions.decline(); pendingVersion = nil }
+    mutating func dismissPending() { actions.dismiss(); pendingVersion = nil }
 
     mutating func receive(_ request: HTMLCardRequest, bridgeEnabled: Bool, answered: Bool, version: Int64) {
         guard !unavailable, bridgeEnabled else { return }
@@ -98,20 +86,6 @@ nonisolated struct HTMLFullscreenSessionState: Equatable, Sendable {
         pendingVersion = nil
         return expectedVersion
     }
-
-    mutating func complete(_ request: HTMLCardRequest, success: Bool) {
-        actions.complete(request, success: success)
-    }
-
-    mutating func decline() {
-        actions.decline()
-        pendingVersion = nil
-    }
-
-    mutating func dismissPending() {
-        actions.dismiss()
-        pendingVersion = nil
-    }
 }
 
 /// Holds the active fullscreen HTML page or card at the `ChatView` page level (same pattern as `CardTerminalPresenter`,
@@ -121,6 +95,7 @@ nonisolated struct HTMLFullscreenSessionState: Equatable, Sendable {
     var shown: HTMLFullscreenItem? {
         didSet {
             let nextID = shown?.id
+            if oldValue?.id != nextID { session = HTMLFullscreenSessionState() }
             if activeID != nextID { activeID = nextID }
         }
     }
@@ -128,23 +103,58 @@ nonisolated struct HTMLFullscreenSessionState: Equatable, Sendable {
     /// Only the active item's ID, so live payload updates (`updateIfShowing`) do not re-evaluate inline rows
     /// observing `isShowing(_:)`.
     private(set) var activeID: String?
+    /// Active cover recovery & confirmation state, driven directly by `HTMLFullscreenCover` callbacks.
+    private(set) var session = HTMLFullscreenSessionState()
+    /// Card IDs whose `.reply` already succeeded, preserved across close/reopen and row rebuilds.
+    private(set) var consumedIDs: Set<String> = []
 
-    func open(_ item: HTMLFullscreenItem) { shown = item }
+    func open(_ item: HTMLFullscreenItem) {
+        if case .assistantCard(let card) = item.kind, card.answered { consumedIDs.insert(item.id) }
+        shown = item
+    }
 
     /// Updates an already-open card's live payload (e.g., streaming HTML or answered state) in place without dismissing.
     func updateIfShowing(_ item: HTMLFullscreenItem) {
         guard let current = shown, current.id == item.id, !current.hasSameContent(as: item) else { return }
+        if case (.assistantCard(let old), .assistantCard(let new)) = (current.kind, item.kind) {
+            if new.answered { consumedIDs.insert(item.id) }
+            if old.html != new.html || old.version != new.version || (new.answered && !old.answered) {
+                session.dismissPending()
+            }
+        }
         shown = item
     }
 
     func close() { shown = nil }
+    func close(id: String) { if shown?.id == id { shown = nil } }
+    /// Clears both the active cover and consumed-reply tracking when switching to another conversation in place.
+    func reset() { shown = nil; consumedIDs.removeAll() }
+    func isShowing(_ id: String) -> Bool { activeID == id }
+    func hasConsumedReply(_ id: String) -> Bool { consumedIDs.contains(id) }
+    func handleUnavailable() { if shown != nil { session.markUnavailable() } }
+    func retryUnavailable() { if shown != nil { session.retry() } }
+    func declinePendingRequest() { session.decline() }
+    func dismissPendingRequest() { session.dismissPending() }
 
-    func close(id: String) {
-        guard shown?.id == id else { return }
-        shown = nil
+    func receiveRequest(_ request: HTMLCardRequest) {
+        guard let current = shown, case .assistantCard(let card) = current.kind else { return }
+        session.receive(request, bridgeEnabled: card.bridgeEnabled,
+                        answered: card.answered || consumedIDs.contains(current.id), version: card.version)
     }
 
-    func isShowing(_ id: String) -> Bool { activeID == id }
+    @discardableResult
+    func confirmPendingRequest(_ request: HTMLCardRequest) async -> Bool {
+        guard let current = shown, case .assistantCard(let card) = current.kind else { return false }
+        let alreadyAnswered = card.answered || consumedIDs.contains(current.id)
+        guard let expectedVersion = session.claimApproval(for: request, currentVersion: card.version, answered: alreadyAnswered) else {
+            return false
+        }
+        let ok = await card.perform(request, version: expectedVersion)
+        if case .reply = request, ok { consumedIDs.insert(current.id) }
+        if shown?.id == current.id { session.complete(request, success: ok) }
+        card.onCompleted?(request, ok)
+        return ok
+    }
 }
 
 extension EnvironmentValues {
@@ -156,6 +166,11 @@ extension EnvironmentValues {
 extension View {
     /// Hosts fullscreen covers for `ReplyPageCard` and `AssistantHTMLCard` above lazy list rebuilds.
     func htmlFullscreenHost(_ presenter: HTMLFullscreenPresenter) -> some View {
+        environment(\.htmlFullscreenPresenter, presenter).modifier(HTMLFullscreenHost(presenter: presenter))
+    }
+
+    /// Local `.fullScreenCover(item:)` fallback for cards rendered outside a hosted chat page.
+    func htmlFullscreenFallback(_ presenter: HTMLFullscreenPresenter) -> some View {
         modifier(HTMLFullscreenHost(presenter: presenter))
     }
 }
@@ -164,24 +179,23 @@ private struct HTMLFullscreenHost: ViewModifier {
     @Bindable var presenter: HTMLFullscreenPresenter
 
     func body(content: Content) -> some View {
-        content
-            .environment(\.htmlFullscreenPresenter, presenter)
-            .fullScreenCover(item: $presenter.shown) { item in
-                HTMLFullscreenCover(item: presenter.shown ?? item) { presenter.close() }
-            }
+        content.fullScreenCover(item: $presenter.shown) { item in
+            HTMLFullscreenCover(presenter: presenter, item: presenter.shown ?? item) { presenter.close() }
+        }
     }
 }
 
 struct HTMLFullscreenCover: View {
+    let presenter: HTMLFullscreenPresenter
     let item: HTMLFullscreenItem
     var onClose: () -> Void
 
     var body: some View {
         switch item.kind {
         case .replyPage(let page):
-            ReplyPageFullscreenView(title: page.title, html: page.html, onClose: onClose).id(item.id)
+            ReplyPageFullscreenView(presenter: presenter, title: page.title, html: page.html, onClose: onClose).id(item.id)
         case .assistantCard(let card):
-            AssistantCardFullscreenView(card: card, onClose: onClose).id(item.id)
+            AssistantCardFullscreenView(presenter: presenter, card: card, onClose: onClose).id(item.id)
         }
     }
 }
@@ -208,20 +222,20 @@ private struct FullscreenUnavailableView: View {
 }
 
 private struct ReplyPageFullscreenView: View {
+    let presenter: HTMLFullscreenPresenter
     let title: String
     let html: String
     var onClose: () -> Void
 
     @Environment(\.colorScheme) private var scheme
-    @State private var session = HTMLFullscreenSessionState()
 
     private struct WebViewIdentity: Hashable { var scheme: ColorScheme; var attempt: Int }
 
     var body: some View {
         NavigationStack {
             Group {
-                if session.unavailable {
-                    FullscreenUnavailableView(retryID: "reply-page-retry") { session.retry() }
+                if presenter.session.unavailable {
+                    FullscreenUnavailableView(retryID: "reply-page-retry") { presenter.retryUnavailable() }
                 } else {
                     SandboxedHTMLView(
                         html: html,
@@ -229,9 +243,9 @@ private struct ReplyPageFullscreenView: View {
                         displayMode: .fullscreen,
                         standards: true,
                         onRequest: { _ in },
-                        onUnavailable: { session.markUnavailable() }
+                        onUnavailable: { presenter.handleUnavailable() }
                     )
-                    .id(WebViewIdentity(scheme: scheme, attempt: session.reloadAttempt))
+                    .id(WebViewIdentity(scheme: scheme, attempt: presenter.session.reloadAttempt))
                     .padding(.horizontal, Theme.Space.l)
                 }
             }
@@ -246,16 +260,16 @@ private struct ReplyPageFullscreenView: View {
 }
 
 private struct AssistantCardFullscreenView: View {
+    let presenter: HTMLFullscreenPresenter
     let card: HTMLFullscreenItem.AssistantCard
     var onClose: () -> Void
 
     @Environment(\.colorScheme) private var scheme
-    @State private var session = HTMLFullscreenSessionState()
 
     private struct WebViewIdentity: Hashable { var version: Int64; var attempt: Int }
 
     private var alertTitle: String {
-        switch session.actions.pending {
+        switch presenter.session.actions.pending {
         case .open: String(localized: "The Card Wants to Open a Link")
         default: String(localized: "The Card Wants to Reply for You")
         }
@@ -266,31 +280,22 @@ private struct AssistantCardFullscreenView: View {
         return String(localized: "Send")
     }
 
-    private func accept(_ r: HTMLCardRequest, version: Int64) async {
-        let ok = await card.perform(r, version: version)
-        session.complete(r, success: ok)
-    }
-
     var body: some View {
         NavigationStack {
             Group {
-                if session.unavailable {
-                    FullscreenUnavailableView(retryID: "html-card-retry") { session.retry() }
+                if presenter.session.unavailable {
+                    FullscreenUnavailableView(retryID: "html-card-retry") { presenter.retryUnavailable() }
                 } else {
                     SandboxedHTMLView(
                         html: card.html,
                         themeTokens: HTMLThemeTokens.current(for: scheme),
                         displayMode: .fullscreen,
                         isStreaming: card.isStreaming,
-                        onRequest: { request in
-                            session.receive(request, bridgeEnabled: card.bridgeEnabled, answered: card.answered, version: card.version)
-                        },
-                        onDisplayMode: { requested in
-                            if requested.iosPresentationMode != .fullscreen { onClose() }
-                        },
-                        onUnavailable: { session.markUnavailable() }
+                        onRequest: { presenter.receiveRequest($0) },
+                        onDisplayMode: { if $0.iosPresentationMode != .fullscreen { onClose() } },
+                        onUnavailable: { presenter.handleUnavailable() }
                     )
-                    .id(WebViewIdentity(version: card.version, attempt: session.reloadAttempt))
+                    .id(WebViewIdentity(version: card.version, attempt: presenter.session.reloadAttempt))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea(edges: .bottom)
                 }
@@ -300,18 +305,14 @@ private struct AssistantCardFullscreenView: View {
             .toolbar { SheetClose(id: "html-card-fullscreen-close") { onClose() } }
         }
         .accessibilityIdentifier("html-card-fullscreen")
-        .onDisappear { session.dismissPending() }
-        .onChange(of: card.answered) { _, answered in if answered { session.dismissPending() } }
-        .onChange(of: card.html) { _, _ in session.dismissPending() }
-        .onChange(of: card.version) { _, _ in session.dismissPending() }
+        .onDisappear { presenter.dismissPendingRequest() }
         // Alert dismissal writes its binding before running the selected action. Consent/cancellation
         // is owned by the explicit buttons (and cover lifecycle), never by that presentation write.
-        .alert(alertTitle, isPresented: Binding(get: { session.actions.pending != nil }, set: { _ in }), presenting: session.actions.pending) { request in
+        .alert(alertTitle, isPresented: Binding(get: { presenter.session.actions.pending != nil }, set: { _ in }), presenting: presenter.session.actions.pending) { request in
             Button(confirmTitle(request)) {
-                guard let expectedVersion = session.claimApproval(for: request, currentVersion: card.version, answered: card.answered) else { return }
-                Task { await accept(request, version: expectedVersion) }
+                Task { _ = await presenter.confirmPendingRequest(request) }
             }
-            Button("Cancel", role: .cancel) { session.decline() }
+            Button("Cancel", role: .cancel) { presenter.declinePendingRequest() }
         } message: { request in
             switch request {
             case .reply(let text): Text(text)

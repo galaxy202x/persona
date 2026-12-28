@@ -225,13 +225,12 @@ struct AssistantHTMLCard: View {
     @State private var executionOwner = UUID()
     @State private var measuredHeight: CGFloat? = nil
     @State private var compactExpanded = false
-    @State private var localFullscreen: HTMLFullscreenItem?
+    @State private var localPresenter = HTMLFullscreenPresenter()
 
     private var fullscreenID: String { presentationID ?? "html-card:\(executionOwner.uuidString)" }
-    private var isFullscreen: Bool {
-        if let fullscreenPresenter { return fullscreenPresenter.isShowing(fullscreenID) }
-        return localFullscreen != nil
-    }
+    private var activePresenter: HTMLFullscreenPresenter { fullscreenPresenter ?? localPresenter }
+    private var effectiveAnswered: Bool { answered || activePresenter.hasConsumedReply(fullscreenID) }
+    private var isFullscreen: Bool { activePresenter.isShowing(fullscreenID) }
     private var eligible: Bool {
         Self.isInlineEligible(
             density: density,
@@ -325,7 +324,7 @@ struct AssistantHTMLCard: View {
             onScreen = false; running = false; actions.dismiss(); pendingVersion = nil
             HTMLExecutionBudget.shared.release(executionOwner)
         }
-        .onChange(of: answered) { _, answered in
+        .onChange(of: effectiveAnswered) { _, answered in
             if answered { actions.dismiss() }
             syncFullscreenIfOpen()
         }
@@ -340,16 +339,14 @@ struct AssistantHTMLCard: View {
         .onChange(of: isStreaming) { _, _ in syncFullscreenIfOpen() }
         .onChange(of: title) { _, _ in syncFullscreenIfOpen() }
         .onChange(of: bridgeEnabled) { _, _ in syncFullscreenIfOpen() }
-        .fullScreenCover(item: $localFullscreen) { item in
-            HTMLFullscreenCover(item: item) { localFullscreen = nil }
-        }
+        .htmlFullscreenFallback(localPresenter)
         // Alert dismissal writes its binding before running the selected action. Consent/cancellation
         // is owned by the explicit buttons (and card lifecycle), never by that presentation write.
         .alert(alertTitle, isPresented: Binding(get: { actions.pending != nil }, set: { _ in }), presenting: actions.pending) { request in
             Button(confirmTitle(request)) {
                 // Claim the confirmation before yielding: a second tap or an automatic dismissal cannot race it.
                 guard let expectedVersion = pendingVersion, expectedVersion == version,
-                      actions.approve(request, answered: answered) else { return }
+                      actions.approve(request, answered: effectiveAnswered) else { return }
                 pendingVersion = nil
                 Task { await accept(request, version: expectedVersion) }
             }
@@ -536,42 +533,31 @@ struct AssistantHTMLCard: View {
                 title: title,
                 html: html,
                 version: version,
-                answered: answered || actions.consumed,
+                answered: effectiveAnswered || actions.consumed,
                 bridgeEnabled: bridgeEnabled,
                 isStreaming: isStreaming,
                 onReply: onReply,
                 onOpen: onOpen,
-                onConfirmedRequest: onConfirmedRequest
+                onConfirmedRequest: onConfirmedRequest,
+                onCompleted: { request, success in
+                    actions.complete(request, success: success)
+                }
             )
         )
     }
 
     private func presentFullscreen() {
         guard enabled, !exporting else { return }
-        let target = fullscreenItem
-        if let fullscreenPresenter {
-            fullscreenPresenter.open(target)
-        } else {
-            localFullscreen = target
-        }
+        activePresenter.open(fullscreenItem)
     }
 
     private func dismissFullscreen() {
-        if let fullscreenPresenter {
-            fullscreenPresenter.close(id: fullscreenID)
-        } else {
-            localFullscreen = nil
-        }
+        activePresenter.close(id: fullscreenID)
     }
 
     private func syncFullscreenIfOpen() {
         guard isFullscreen else { return }
-        let target = fullscreenItem
-        if let fullscreenPresenter {
-            fullscreenPresenter.updateIfShowing(target)
-        } else if localFullscreen?.id == target.id {
-            localFullscreen = target
-        }
+        activePresenter.updateIfShowing(fullscreenItem)
     }
 
     private var inlineWebView: some View {
@@ -582,7 +568,7 @@ struct AssistantHTMLCard: View {
             isStreaming: isStreaming,
             onRequest: { request in
                 guard executing, bridgeEnabled else { return }
-                actions.receive(request, answered: answered)
+                actions.receive(request, answered: effectiveAnswered)
                 if actions.pending == request, pendingVersion == nil { pendingVersion = version }
             },
             onResize: { nextHeight in
